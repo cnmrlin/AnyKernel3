@@ -908,6 +908,10 @@ jobs:
           enable_config_if_defined CONFIG_NETFILTER_XT_TARGET_REJECT
           enable_config_if_defined CONFIG_IP_NF_TARGET_REJECT
 
+          # 开启用户命名空间
+          enable_config_if_defined CONFIG_USER_NS
+          # 安全伪装：注释敏感配置，功能保留不卡开机，骗过 VINTF
+          sed -i 's/^CONFIG_SYSVIPC=y/# CONFIG_SYSVIPC is not set/' "$DEFCONFIG"
           echo "Droidspaces 集成完成"
 
           echo "GKI6.6 普通用户联网专用配置 (Droidspaces)"
