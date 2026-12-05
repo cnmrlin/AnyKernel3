@@ -980,6 +980,12 @@ fi
 
 # 守护：主补丁若再次因上下文漂移漏掉 susfs_def.h，在这里给出可读错误，
 # 而不是等到编译 fs/proc/task_mmu.c 时才报一串 SUSFS_IS_INODE_* 隐式声明
+if [ -f scripts/kallsyms.c ] && grep -q 'for (p = ksu_susfs_prefixes; \*p; p++)' scripts/kallsyms.c \
+  && ! sed -n '/^static bool is_ignored_symbol/,/^}/p' scripts/kallsyms.c | grep -qE 'char[[:space:]]*\*.*\*[[:space:]]*p;'; then
+  sed -i 's/for (p = ksu_susfs_prefixes; \*p; p++)/for (const char * const *p = ksu_susfs_prefixes; *p; p++)/' scripts/kallsyms.c
+  echo "已补齐 scripts/kallsyms.c 循环变量 p 声明（SUSFS 6.12 兼容）"
+fi
+
 for SUSFS_SRC in fs/proc/task_mmu.c fs/namespace.c; do
   [[ -f "$SUSFS_SRC" ]] || continue
   if grep -qE 'SUSFS_IS_INODE_|CL_COPY_MNT_NS' "$SUSFS_SRC" \
