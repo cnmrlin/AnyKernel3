@@ -1,4 +1,4 @@
-name: 内核构建 - Android 14 (6.1)
+name: 内核构建 - SM8650 (6.1.157)
 
 permissions:
   contents: write
@@ -23,7 +23,7 @@ on:
         options:
           - "正式 (Release)"
           - "最新 (HEAD)"
-        default: "正式 (Release)"
+        default: "最新 (HEAD)"
       version:
         description: "自定义内核版本名"
         required: false
@@ -56,7 +56,7 @@ on:
         options:
           - "仅上传 AnyKernel3.zip"
           - "上传全部"
-        default: "仅上传 AnyKernel3.zip"
+        default: "上传全部"
       ksu_mode:
         description: "KernelSU / SUSFS 模式"
         required: true
@@ -110,7 +110,7 @@ on:
         description: "构建通道（从 main.yml 传入；直接触发时取本工作流拉取的管理器来源）"
         required: false
         type: string
-        default: "正式 (Release)"
+        default: "最新 (HEAD)"
       version:
         required: false
         type: string
