@@ -127,6 +127,45 @@ if ! grep -qF 'ccflags-y += -Wno-error' "${DEST_DIR}/Kbuild"; then
   echo 'ccflags-y += -Wno-error' >> "${DEST_DIR}/Kbuild"
 fi
 
+# Enforce noinline on all __nocfi helpers in KPM and SukiSU so Full LTO on
+# 5.10/5.15 CONFIG_CFI_CLANG=y cannot inline unchecked indirect calls into
+# CFI-instrumented callers.
+python3 - "$DEST_DIR" "${KERNEL_ROOT}/KernelSU/kernel" <<'PY'
+import pathlib, re, sys
+
+pat = re.compile(r"\b__nocfi\b(?!\s*(?:noinline|inline|__always_inline)\b)")
+
+for root_str in sys.argv[1:]:
+    root = pathlib.Path(root_str)
+    if not root.is_dir():
+        continue
+    for p in sorted(root.rglob("*")):
+        if p.suffix not in (".c", ".h") or not p.is_file():
+            continue
+        lines = p.read_text(encoding="utf-8", errors="surrogateescape").splitlines(True)
+        changed = False
+        out = []
+        for ln in lines:
+            s = ln.lstrip()
+            if s.startswith(("#", "*", "/*", "//")) or re.search(
+                r"\b(?:inline|__always_inline)\s+__nocfi\b", ln
+            ):
+                out.append(ln)
+                continue
+            new_ln, n = pat.subn("__nocfi noinline", ln)
+            if n:
+                changed = True
+            out.append(new_ln)
+        if changed:
+            p.write_text("".join(out), encoding="utf-8", errors="surrogateescape")
+PY
+
+if [ -f "${KERNEL_ROOT}/KernelSU/kernel/extension/kpm/kpm.c" ] \
+  && ! grep -q 'long __nocfi noinline sukisu_kpm_bridge' "${KERNEL_ROOT}/KernelSU/kernel/extension/kpm/kpm.c"; then
+  echo "::error::Failed to mark sukisu_kpm_bridge as __nocfi noinline" >&2
+  exit 1
+fi
+
 if ! grep -qF 'source "drivers/kpm/Kconfig"' "${DRIVERS_DIR}/Kconfig"; then
   if grep -q '^endmenu$' "${DRIVERS_DIR}/Kconfig"; then
     sed -i '/^endmenu$/i source "drivers/kpm/Kconfig"' "${DRIVERS_DIR}/Kconfig"

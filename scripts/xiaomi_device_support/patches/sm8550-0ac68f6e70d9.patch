@@ -1,0 +1,17 @@
+diff --git a/Makefile b/Makefile
+index edb6bbff24cd..a4c54948c43c 100644
+--- a/Makefile
++++ b/Makefile
+@@ -2,9 +2,11 @@
+ VERSION = 5
+ PATCHLEVEL = 15
+ SUBLEVEL = 223
+-EXTRAVERSION =
++EXTRAVERSION = -android13-8-00021
+ NAME = Trick or Treat
+ 
++export BUILD_NUMBER = 13729987
++
+ # *DOCUMENTATION*
+ # To see a list of typical targets execute "make help"
+ # More info can be located in ./README

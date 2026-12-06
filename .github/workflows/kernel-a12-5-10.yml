@@ -1,0 +1,135 @@
+name: 内核构建 - SM8450 (zeus/diting/mondrian)
+
+permissions:
+  contents: write
+  actions: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernelsu_variant:
+        description: "KernelSU 变体"
+        required: true
+        type: choice
+        options:
+          - SukiSU-Nova
+          - BakaSU
+          - FinaSU
+        default: SukiSU-Nova
+      build_channel:
+        description: "构建管理器通道"
+        required: false
+        type: choice
+        options:
+          - "正式 (Release)"
+          - "最新 (HEAD)"
+        default: "最新 (HEAD)"
+      build_time:
+        description: "自定义构建时间 (留空=自动获取当前时间)"
+        required: false
+        type: string
+        default: ""
+      use_kpm:
+        description: "启用 KPM 支持 (内建 CONFIG_KPM + KernelPatchModule + 5.10 CFI 防护)"
+        required: true
+        type: boolean
+        default: true
+      use_bbg:
+        description: "启用 BBG 基带保护"
+        required: true
+        type: boolean
+        default: true
+      use_net_enhance:
+        description: "启用 网络增强 (KABI-safe BBR + IPSet + FQ/CAKE + TTL + WireGuard)"
+        required: true
+        type: boolean
+        default: true
+      device_check:
+        description: "启用 AnyKernel3 小米机型白名单与 Vermagic 强校验"
+        required: false
+        type: boolean
+        default: true
+      artifact_upload_mode:
+        description: "构建产物上传模式"
+        required: true
+        type: choice
+        options:
+          - "仅上传 AnyKernel3.zip"
+          - "上传全部"
+        default: "仅上传 AnyKernel3.zip"
+      ksu_mode:
+        description: "KernelSU / SUSFS 模式"
+        required: true
+        type: choice
+        options:
+          - "关闭"
+          - "禁用SUSFS"
+          - "禁用KSU"
+        default: "关闭"
+      use_nomount:
+        description: "启用 NoMount 挂载元模块（需自行刷入配套模块）"
+        required: false
+        type: boolean
+        default: false
+      use_rekernel:
+        description: "启用 Re-Kernel 驱动 (默认关闭)"
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  get-ksu-manager:
+    uses: ./.github/workflows/get-manager.yml
+    secrets: inherit
+    with:
+      kernelsu_variant: ${{ inputs.kernelsu_variant }}
+      build_channel: ${{ inputs.build_channel }}
+      ksu_mode: ${{ inputs.ksu_mode }}
+      use_nomount: ${{ inputs.use_nomount || false }}
+      use_zram: false
+      use_bbg: ${{ inputs.use_bbg }}
+      use_net_enhance: ${{ inputs.use_net_enhance }}
+      use_rekernel: ${{ inputs.use_rekernel || false }}
+      use_kpm: ${{ inputs.use_kpm }}
+      cve_2026_43499_patch: false
+      droidspaces: "off"
+      droidspaces_ntsync: false
+      artifact_upload_mode: ${{ inputs.artifact_upload_mode }}
+      version: "-gki-9-00003-gd71fd424f497"
+      build_time: ${{ inputs.build_time || '' }}
+
+  build-sm8450-269:
+    name: "SM8450 5.10.269 (zeus/diting/mondrian)"
+    needs: get-ksu-manager
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/build-oss.yml
+    secrets: inherit
+    with:
+      platform_group: "sm8450"
+      android_version: "android12"
+      kernel_version: "5.10"
+      sub_level: "269"
+      kernel_repo: "https://github.com/LineageOS/android_kernel_xiaomi_sm8450.git"
+      kernel_branch: "lineage-24.0"
+      base_commit: "eff4b40407a1b6f1b1ab84554cbb540bcb495175"
+      base_patch: "scripts/xiaomi_device_support/patches/sm8450-d71fd424f497.patch.gz"
+      expected_tree: "c568b911a7ce8c68490a233518e91a9d187f5706"
+      scmversion: "-gd71fd424f497"
+      expected_release: "5.10.269-gki-9-00003-gd71fd424f497"
+      config_fragments: "vendor/waipio_GKI.config vendor/xiaomi_GKI.config vendor/zeus_GKI.config vendor/debugfs.config"
+      make_extra_flags: "TARGET_BOARD_PLATFORM=taro TARGET_PRODUCT=zeus"
+      ksu_variant: ${{ inputs.kernelsu_variant }}
+      build_channel: ${{ inputs.build_channel }}
+      ksu_commit: ${{ needs.get-ksu-manager.outputs.ksuCommit }}
+      ksu_cert_size: ${{ needs.get-ksu-manager.outputs.managerCertSize }}
+      ksu_cert_hash: ${{ needs.get-ksu-manager.outputs.managerCertHash }}
+      build_time: ${{ inputs.build_time || '' }}
+      use_bbg: ${{ inputs.use_bbg }}
+      use_net_enhance: ${{ inputs.use_net_enhance }}
+      use_kpm: ${{ inputs.use_kpm }}
+      device_check: ${{ inputs.device_check }}
+      use_rekernel: ${{ inputs.use_rekernel || false }}
+      use_nomount: ${{ inputs.use_nomount || false }}
+      enable_susfs: ${{ inputs.ksu_mode != '禁用SUSFS' && inputs.ksu_mode != '禁用KSU' }}
+      ksu_mode: ${{ inputs.ksu_mode }}
+      artifact_upload_mode: ${{ inputs.artifact_upload_mode }}

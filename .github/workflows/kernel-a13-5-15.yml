@@ -1,0 +1,180 @@
+name: 内核构建 - SM8550 (fuxi/nuwa/socrates/vermeer)
+
+permissions:
+  contents: write
+  actions: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_scope:
+        description: "目标机型组 (vermeer 在 drm_atomic_helper 内建层存在 CWB 分支，独立出包)"
+        required: true
+        type: choice
+        options:
+          - "全部构建 (fuxi/nuwa/socrates + vermeer)"
+          - "三机通用 5.15.223 (fuxi/nuwa/socrates)"
+          - "单机专属 5.15.223 (vermeer)"
+        default: "全部构建 (fuxi/nuwa/socrates + vermeer)"
+      kernelsu_variant:
+        description: "KernelSU 变体"
+        required: true
+        type: choice
+        options:
+          - SukiSU-Nova
+          - BakaSU
+          - FinaSU
+        default: SukiSU-Nova
+      build_channel:
+        description: "构建管理器通道"
+        required: false
+        type: choice
+        options:
+          - "正式 (Release)"
+          - "最新 (HEAD)"
+        default: "最新 (HEAD)"
+      build_time:
+        description: "自定义构建时间 (留空=自动获取当前时间)"
+        required: false
+        type: string
+        default: ""
+      use_kpm:
+        description: "启用 KPM 支持 (内建 CONFIG_KPM + KernelPatchModule + 5.15 CFI 防护)"
+        required: true
+        type: boolean
+        default: true
+      use_bbg:
+        description: "启用 BBG 基带保护"
+        required: true
+        type: boolean
+        default: true
+      use_net_enhance:
+        description: "启用 网络增强 (KABI-safe BBR + IPSet + FQ/CAKE + TTL + WireGuard)"
+        required: true
+        type: boolean
+        default: true
+      device_check:
+        description: "启用 AnyKernel3 小米机型白名单与 Vermagic 强校验"
+        required: false
+        type: boolean
+        default: true
+      artifact_upload_mode:
+        description: "构建产物上传模式"
+        required: true
+        type: choice
+        options:
+          - "仅上传 AnyKernel3.zip"
+          - "上传全部"
+        default: "仅上传 AnyKernel3.zip"
+      ksu_mode:
+        description: "KernelSU / SUSFS 模式"
+        required: true
+        type: choice
+        options:
+          - "关闭"
+          - "禁用SUSFS"
+          - "禁用KSU"
+        default: "关闭"
+      use_nomount:
+        description: "启用 NoMount 挂载元模块（需自行刷入配套模块）"
+        required: false
+        type: boolean
+        default: false
+      use_rekernel:
+        description: "启用 Re-Kernel 驱动 (默认关闭)"
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  get-ksu-manager:
+    uses: ./.github/workflows/get-manager.yml
+    secrets: inherit
+    with:
+      kernelsu_variant: ${{ inputs.kernelsu_variant }}
+      build_channel: ${{ inputs.build_channel }}
+      ksu_mode: ${{ inputs.ksu_mode }}
+      use_nomount: ${{ inputs.use_nomount || false }}
+      use_zram: false
+      use_bbg: ${{ inputs.use_bbg }}
+      use_net_enhance: ${{ inputs.use_net_enhance }}
+      use_rekernel: ${{ inputs.use_rekernel || false }}
+      use_kpm: ${{ inputs.use_kpm }}
+      cve_2026_43499_patch: false
+      droidspaces: "off"
+      droidspaces_ntsync: false
+      artifact_upload_mode: ${{ inputs.artifact_upload_mode }}
+      version: "-android13-8-00021-g0ac68f6e70d9-ab13729987"
+      build_time: ${{ inputs.build_time || '' }}
+
+  build-sm8550-main-223:
+    name: "SM8550 5.15.223 (fuxi/nuwa/socrates)"
+    needs: get-ksu-manager
+    if: ${{ !cancelled() && (inputs.target_scope == '全部构建 (fuxi/nuwa/socrates + vermeer)' || inputs.target_scope == '三机通用 5.15.223 (fuxi/nuwa/socrates)') }}
+    uses: ./.github/workflows/build-oss.yml
+    secrets: inherit
+    with:
+      platform_group: "sm8550-main"
+      android_version: "android13"
+      kernel_version: "5.15"
+      sub_level: "223"
+      kernel_repo: "https://github.com/LineageOS/android_kernel_xiaomi_sm8550.git"
+      kernel_branch: "lineage-24.0"
+      base_commit: "86c2c5c4787bf13b560e587175d10f3968922db3"
+      base_patch: "scripts/xiaomi_device_support/patches/sm8550-0ac68f6e70d9.patch"
+      expected_tree: "e126c29b8568c95849cbbbd33c3d4c87676fac37"
+      scmversion: "-g0ac68f6e70d9"
+      expected_release: "5.15.223-android13-8-00021-g0ac68f6e70d9-ab13729987"
+      config_fragments: "vendor/kalama_GKI.config vendor/fuxi_GKI.config"
+      make_extra_flags: "TARGET_BOARD_PLATFORM=kalama"
+      ksu_variant: ${{ inputs.kernelsu_variant }}
+      build_channel: ${{ inputs.build_channel }}
+      ksu_commit: ${{ needs.get-ksu-manager.outputs.ksuCommit }}
+      ksu_cert_size: ${{ needs.get-ksu-manager.outputs.managerCertSize }}
+      ksu_cert_hash: ${{ needs.get-ksu-manager.outputs.managerCertHash }}
+      build_time: ${{ inputs.build_time || '' }}
+      use_bbg: ${{ inputs.use_bbg }}
+      use_net_enhance: ${{ inputs.use_net_enhance }}
+      use_kpm: ${{ inputs.use_kpm }}
+      device_check: ${{ inputs.device_check }}
+      use_rekernel: ${{ inputs.use_rekernel || false }}
+      use_nomount: ${{ inputs.use_nomount || false }}
+      enable_susfs: ${{ inputs.ksu_mode != '禁用SUSFS' && inputs.ksu_mode != '禁用KSU' }}
+      ksu_mode: ${{ inputs.ksu_mode }}
+      artifact_upload_mode: ${{ inputs.artifact_upload_mode }}
+
+  build-sm8550-vermeer-223:
+    name: "SM8550 5.15.223 (vermeer)"
+    needs: get-ksu-manager
+    if: ${{ !cancelled() && (inputs.target_scope == '全部构建 (fuxi/nuwa/socrates + vermeer)' || inputs.target_scope == '单机专属 5.15.223 (vermeer)') }}
+    uses: ./.github/workflows/build-oss.yml
+    secrets: inherit
+    with:
+      platform_group: "sm8550-vermeer"
+      android_version: "android13"
+      kernel_version: "5.15"
+      sub_level: "223"
+      kernel_repo: "https://github.com/LineageOS/android_kernel_xiaomi_sm8550.git"
+      kernel_branch: "lineage-24.0"
+      base_commit: "86c2c5c4787bf13b560e587175d10f3968922db3"
+      base_patch: "scripts/xiaomi_device_support/patches/sm8550-0ac68f6e70d9.patch"
+      expected_tree: "e126c29b8568c95849cbbbd33c3d4c87676fac37"
+      scmversion: "-g0ac68f6e70d9"
+      expected_release: "5.15.223-android13-8-00021-g0ac68f6e70d9-ab13729987"
+      config_fragments: "vendor/kalama_GKI.config vendor/vermeer_GKI.config"
+      make_extra_flags: "TARGET_BOARD_PLATFORM=kalama"
+      ksu_variant: ${{ inputs.kernelsu_variant }}
+      build_channel: ${{ inputs.build_channel }}
+      ksu_commit: ${{ needs.get-ksu-manager.outputs.ksuCommit }}
+      ksu_cert_size: ${{ needs.get-ksu-manager.outputs.managerCertSize }}
+      ksu_cert_hash: ${{ needs.get-ksu-manager.outputs.managerCertHash }}
+      build_time: ${{ inputs.build_time || '' }}
+      use_bbg: ${{ inputs.use_bbg }}
+      use_net_enhance: ${{ inputs.use_net_enhance }}
+      use_kpm: ${{ inputs.use_kpm }}
+      device_check: ${{ inputs.device_check }}
+      use_rekernel: ${{ inputs.use_rekernel || false }}
+      use_nomount: ${{ inputs.use_nomount || false }}
+      enable_susfs: ${{ inputs.ksu_mode != '禁用SUSFS' && inputs.ksu_mode != '禁用KSU' }}
+      ksu_mode: ${{ inputs.ksu_mode }}
+      artifact_upload_mode: ${{ inputs.artifact_upload_mode }}

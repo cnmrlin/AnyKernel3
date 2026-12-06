@@ -1,0 +1,851 @@
+name: OSS 内核构建流程
+
+permissions:
+  contents: write
+  actions: write
+
+on:
+  workflow_call:
+    inputs:
+      platform_group:
+        required: true
+        type: string
+      android_version:
+        required: true
+        type: string
+      kernel_version:
+        required: true
+        type: string
+      sub_level:
+        required: true
+        type: string
+      kernel_repo:
+        required: true
+        type: string
+      kernel_branch:
+        required: true
+        type: string
+      base_commit:
+        required: true
+        type: string
+      base_patch:
+        required: true
+        type: string
+      expected_tree:
+        required: true
+        type: string
+      scmversion:
+        required: true
+        type: string
+      expected_release:
+        required: true
+        type: string
+      config_fragments:
+        required: true
+        type: string
+      make_extra_flags:
+        required: false
+        type: string
+        default: ""
+      ksu_variant:
+        required: true
+        type: string
+      build_channel:
+        required: false
+        type: string
+        default: "最新 (HEAD)"
+      ksu_commit:
+        required: false
+        type: string
+        default: ""
+      ksu_cert_size:
+        required: false
+        type: string
+        default: ""
+      ksu_cert_hash:
+        required: false
+        type: string
+        default: ""
+      build_time:
+        required: false
+        type: string
+        default: ""
+      use_bbg:
+        required: true
+        type: boolean
+        default: true
+      use_net_enhance:
+        required: true
+        type: boolean
+        default: true
+      use_kpm:
+        required: true
+        type: boolean
+        default: true
+      device_check:
+        required: false
+        type: boolean
+        default: true
+      use_rekernel:
+        required: false
+        type: boolean
+        default: false
+      use_nomount:
+        required: false
+        type: boolean
+        default: false
+      enable_susfs:
+        required: true
+        type: boolean
+        default: true
+      ksu_mode:
+        required: false
+        type: string
+        default: "关闭"
+      artifact_upload_mode:
+        required: false
+        type: string
+        default: "仅上传 AnyKernel3.zip"
+
+jobs:
+  build-oss-kernel:
+    name: "${{ inputs.platform_group }}-${{ inputs.kernel_version }}.${{ inputs.sub_level }}-${{ inputs.ksu_variant }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    env:
+      CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
+      CCACHE_NOHASHDIR: "true"
+      CCACHE_HARDLINK: "true"
+
+    steps:
+      - name: 构建信息摘要
+        run: |
+          echo "========================================"
+          echo "     小米 OSS 内核构建配置摘要"
+          echo "========================================"
+          echo "机型分组      : ${{ inputs.platform_group }}"
+          echo "Android 版本  : ${{ inputs.android_version }}"
+          echo "内核版本      : ${{ inputs.kernel_version }}.${{ inputs.sub_level }}"
+          echo "目标 Vermagic : ${{ inputs.expected_release }}"
+          echo "KSU 变体      : ${{ inputs.ksu_variant }}"
+          echo "构建通道      : ${{ inputs.build_channel }}"
+          echo "SUSFS 状态    : ${{ inputs.enable_susfs }}"
+          echo "KPM 功能      : ${{ inputs.use_kpm && '开启 (内建 KernelPatchModule + CFI 防护)' || '关闭' }}"
+          echo "BBG 补丁      : ${{ inputs.use_bbg }}"
+          echo "网络增强      : ${{ inputs.use_net_enhance && '开启 (KABI-safe BBR + IPSet + FQ/CAKE + TTL + WireGuard)' || '关闭' }}"
+          echo "NoMount 元模块: ${{ inputs.use_nomount && '开启' || '关闭' }}"
+          echo "Re-Kernel     : ${{ inputs.use_rekernel }}"
+          echo "产物上传模式  : ${{ inputs.artifact_upload_mode }}"
+          echo "========================================"
+
+      # 保留 runner swap（remove_swap: false），避免 5.10/5.15 Full-LTO + CFI 链接阶段峰值内存触顶 OOM
+      - name: 清理磁盘空间
+        uses: endersonmenezes/free-disk-space@v3
+        with:
+          remove_android: true
+          remove_dotnet: true
+          remove_haskell: true
+          remove_tool_cache: true
+          remove_swap: false
+          remove_packages: "azure-cli google-cloud-cli microsoft-edge-stable google-chrome-stable firefox postgresql* temurin-* *llvm* mysql* dotnet-sdk-*"
+          remove_packages_one_command: true
+          remove_folders: "/usr/share/swift /usr/share/miniconda /usr/share/az* /usr/local/lib/node_modules /usr/local/share/chromium /usr/local/share/powershell /usr/local/julia /usr/local/aws-cli /usr/local/aws-sam-cli /usr/share/gradle"
+          rm_cmd: "rmz"
+          rmz_version: "3.1.1"
+          testing: false
+
+      - name: 检出代码仓库
+        uses: actions/checkout@v7
+
+      - name: 初始化构建环境
+        run: |
+          CONFIG="${{ inputs.platform_group }}-${{ inputs.android_version }}-${{ inputs.kernel_version }}-${{ inputs.sub_level }}"
+          KERNEL_ROOT="$GITHUB_WORKSPACE/$CONFIG"
+          mkdir -p "$KERNEL_ROOT"
+
+          cat >> "$GITHUB_ENV" <<EOF
+          CONFIG=$CONFIG
+          KERNEL_ROOT=$KERNEL_ROOT
+          DEFCONFIG=$KERNEL_ROOT/common/arch/arm64/configs/gki_defconfig
+          SUSFS4KSU=$GITHUB_WORKSPACE/susfs4ksu
+          ANYKERNEL3=$GITHUB_WORKSPACE/AnyKernel3
+          ACTION_BUILD=$GITHUB_WORKSPACE/Action-Build
+          CLANG_DIR=$GITHUB_WORKSPACE/clang-r584948
+          BT_DIR=$GITHUB_WORKSPACE/kernel-build-tools/linux-x86
+          EOF
+
+      - name: 安装编译依赖并扩展 Swap 空间
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ccache python3 git curl build-essential libssl-dev bison flex libelf-dev dwarves lz4 zip unzip bc rsync kmod cpio
+          if ! swapon --show | grep -q '/swapfile_oss'; then
+            sudo fallocate -l 8G /swapfile_oss
+            sudo chmod 600 /swapfile_oss
+            sudo mkswap /swapfile_oss
+            sudo swapon /swapfile_oss
+          fi
+          free -h
+
+      - name: 配置 ccache
+        run: |
+          ccache --version
+          ccache --max-size=3G
+          ccache --set-config=compression=true
+          echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
+
+      - name: 恢复 ccache 缓存
+        uses: actions/cache@v5
+        with:
+          path: ~/.ccache
+          key: oss-${{ inputs.platform_group }}-ccache-${{ github.sha }}
+          restore-keys: |
+            oss-${{ inputs.platform_group }}-ccache-
+            oss-sm8550-main-ccache-
+
+      - name: 缓存 AOSP Clang r584948 与构建工具链
+        id: cache-toolchain
+        uses: actions/cache@v5
+        with:
+          path: |
+            clang-r584948
+            kernel-build-tools
+          key: oss-toolchain-r584948-${{ runner.os }}-v1
+
+      - name: 下载 AOSP Clang r584948 与构建工具链
+        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/tags/android-17.0.0_r1/clang-r584948.tar.gz"
+          for attempt in 1 2 3 4 5; do
+            rm -rf clang-r584948
+            mkdir -p clang-r584948
+            if curl -fSL --retry 3 --connect-timeout 20 "$CLANG_URL" | tar -xz -C clang-r584948; then
+              [ -x clang-r584948/bin/clang ] && break
+            fi
+            [ "$attempt" -eq 5 ] && { echo "::error::下载 clang-r584948 失败"; exit 1; }
+            sleep $((attempt * 5))
+          done
+
+          rm -rf kernel-build-tools
+          git clone https://android.googlesource.com/kernel/prebuilts/build-tools -b main-kernel-build-2024 --depth 1 kernel-build-tools
+          clang-r584948/bin/clang --version
+
+      - name: 配置 Git
+        run: |
+          git config --global user.name "BuildBot"
+          git config --global user.email "BuildGkiKernel@gmail.com"
+          git config --global http.lowSpeedLimit 1000
+          git config --global http.lowSpeedTime 180
+
+      - name: 检出并校验小米 OSS 内核基线树
+        run: |
+          set -euo pipefail
+          COMMON="$KERNEL_ROOT/common"
+          rm -rf "$COMMON"
+          mkdir -p "$COMMON"
+          git -C "$COMMON" init -q
+          git -C "$COMMON" remote add origin "${{ inputs.kernel_repo }}"
+
+          FETCH_OK=false
+          for attempt in 1 2 3 4 5; do
+            if git -C "$COMMON" fetch --depth 1 origin "${{ inputs.base_commit }}"; then
+              FETCH_OK=true
+              break
+            fi
+            if git -C "$COMMON" fetch --depth 60 origin "${{ inputs.kernel_branch }}" \
+              && git -C "$COMMON" cat-file -e "${{ inputs.base_commit }}^{commit}" 2>/dev/null; then
+              FETCH_OK=true
+              break
+            fi
+            sleep $((attempt * 5))
+          done
+          [ "$FETCH_OK" = "true" ] || { echo "::error::拉取内核基线提交 ${{ inputs.base_commit }} 失败"; exit 1; }
+
+          git -C "$COMMON" checkout -q "${{ inputs.base_commit }}"
+
+          PATCH_PATH="$GITHUB_WORKSPACE/${{ inputs.base_patch }}"
+          [ -f "$PATCH_PATH" ] || { echo "::error::缺少基线补丁 $PATCH_PATH"; exit 1; }
+          case "$PATCH_PATH" in
+            *.gz) gzip -dc "$PATCH_PATH" | git -C "$COMMON" apply --index ;;
+            *)    git -C "$COMMON" apply --index "$PATCH_PATH" ;;
+          esac
+
+          GOT_TREE=$(git -C "$COMMON" write-tree)
+          echo "内核基线 Tree 校验: $GOT_TREE (期望 ${{ inputs.expected_tree }})"
+          if [ "$GOT_TREE" != "${{ inputs.expected_tree }}" ]; then
+            echo "::error::基线补丁应用后的 git tree ($GOT_TREE) 与期望值 (${{ inputs.expected_tree }}) 不一致"
+            exit 1
+          fi
+          git -C "$COMMON" commit -q -m "Apply PixelOS 17 OSS kernel baseline"
+
+          # 锁定与已刷入 ROM 外置 .ko 模块完全一致的 scmversion，杜绝 -dirty 后缀污染 vermagic
+          printf '%s\n' "${{ inputs.scmversion }}" > "$COMMON/.scmversion"
+          sed -i 's/-dirty//g' "$COMMON/scripts/setlocalversion"
+
+      - name: 克隆打包与补丁依赖仓库
+        run: |
+          set -euo pipefail
+          clone_with_retry() {
+            local repository="$1" destination="$2"
+            shift 2
+            local attempt delay rc=1
+            for attempt in 1 2 3 4 5; do
+              rm -rf -- "$destination"
+              if git clone "$repository" "$destination" "$@"; then
+                return 0
+              else
+                rc=$?
+              fi
+              if [ "$attempt" -lt 5 ]; then
+                delay=$((10 * attempt + RANDOM % 5))
+                sleep "$delay"
+              fi
+            done
+            return "$rc"
+          }
+
+          clone_with_retry https://github.com/WildKernels/AnyKernel3.git AnyKernel3 -b gki-2.0 --depth=1
+          rm -rf AnyKernel3/.git
+          clone_with_retry https://github.com/Numbersf/Action-Build.git Action-Build --depth=1
+
+      - name: 修复 glibc 2.38+ host subcmd 兼容性
+        working-directory: ${{ env.KERNEL_ROOT }}/common
+        run: |
+          GLIBC_VERSION=$(ldd --version 2>/dev/null | head -n 1 | awk '{print $NF}')
+          if grep -q '\$(Q)\$(MAKE) -C \$(SUBCMD_SRC) OUTPUT=' tools/bpf/resolve_btfids/Makefile 2>/dev/null \
+            && [ "$(printf '%s\n' "2.38" "$GLIBC_VERSION" | sort -V | head -n1)" = "2.38" ]; then
+            sed -i '/\$(Q)\$(MAKE) -C \$(SUBCMD_SRC) OUTPUT=\$(abspath \$(dir \$@))\/ \$(abspath \$@)/s//$(Q)$(MAKE) -C $(SUBCMD_SRC) EXTRA_CFLAGS="$(CFLAGS)" OUTPUT=$(abspath $(dir $@))\/ $(abspath $@)/' tools/bpf/resolve_btfids/Makefile 2>/dev/null || true
+            sed -i '/char \*buf = NULL;/a int i;' tools/lib/subcmd/parse-options.c 2>/dev/null || true
+            sed -i 's/for (int i = 0; subcommands\[i\]; i++) {/for (i = 0; subcommands[i]; i++) {/' tools/lib/subcmd/parse-options.c 2>/dev/null || true
+            sed -i '/if (subcommands) {/a int i;' tools/lib/subcmd/parse-options.c 2>/dev/null || true
+            sed -i 's/for (int i = 0; subcommands\[i\]; i++)/for (i = 0; subcommands[i]; i++)/' tools/lib/subcmd/parse-options.c 2>/dev/null || true
+          fi
+
+      - name: 确定 KernelSU 分支
+        if: inputs.ksu_mode != '禁用KSU'
+        run: |
+          case "${{ inputs.ksu_variant }}" in
+            "BakaSU")      BRANCH="-s main" ;;
+            "FinaSU")      BRANCH="-s master" ;;
+            "SukiSU-Nova")
+              if [ "${{ inputs.enable_susfs }}" = "false" ]; then
+                BRANCH="main"
+              else
+                BRANCH="builtin"
+              fi
+              ;;
+            *) echo "::error::未知变体: ${{ inputs.ksu_variant }}"; exit 1 ;;
+          esac
+          echo "BRANCH=$BRANCH" >> "$GITHUB_ENV"
+          echo "KSU 分支: $BRANCH"
+
+      - name: 添加 KernelSU
+        if: inputs.ksu_mode != '禁用KSU'
+        working-directory: ${{ env.KERNEL_ROOT }}
+        env:
+          KSU_COMMIT: ${{ inputs.ksu_commit }}
+          KSU_CERT_SIZE: ${{ inputs.ksu_cert_size }}
+          KSU_CERT_HASH: ${{ inputs.ksu_cert_hash }}
+        run: |
+          set -euo pipefail
+          case "${{ inputs.ksu_variant }}" in
+            "SukiSU-Nova")
+              curl -LSs --retry 5 "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/raw/branch/main/kernel/setup.sh" | bash -s -- "$BRANCH"
+              git -C KernelSU fetch origin main:refs/remotes/origin/main 2>/dev/null || true
+              if [ -n "$KSU_COMMIT" ]; then
+                git -C KernelSU fetch origin "$KSU_COMMIT" 2>/dev/null || true
+                if ! git -C KernelSU cat-file -e "$KSU_COMMIT^{commit}" 2>/dev/null; then
+                  echo "::error::官方构建提交 $KSU_COMMIT 不在 KernelSU 仓库中"
+                  exit 1
+                fi
+              fi
+              # 为 version.mk 的远端 API 查询加上超时上限，避免偶发网络半开阻塞 make
+              if [ -f KernelSU/kernel/kbuild-config/version.mk ]; then
+                sed -i 's|CURL_BIN := \(.*\)curl$|CURL_BIN := \1curl --connect-timeout 10 --max-time 20|' KernelSU/kernel/kbuild-config/version.mk
+              fi
+              bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU sukisu
+              ;;
+            "BakaSU")
+              curl -LSs --retry 5 "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash $BRANCH
+              if [ -n "$KSU_COMMIT" ]; then
+                git -C KernelSU checkout --detach "$KSU_COMMIT" 2>/dev/null || {
+                  git -C KernelSU fetch origin "$KSU_COMMIT"
+                  git -C KernelSU checkout --detach "$KSU_COMMIT"
+                }
+              fi
+              bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU bakasu
+              ;;
+            "FinaSU")
+              git clone https://github.com/LyraVoid/FinaSU.git KernelSU
+              if [ -n "$KSU_COMMIT" ]; then
+                git -C KernelSU checkout --detach "$KSU_COMMIT" 2>/dev/null || {
+                  git -C KernelSU fetch origin "$KSU_COMMIT"
+                  git -C KernelSU checkout --detach "$KSU_COMMIT"
+                }
+              fi
+              DRIVER_DIR="$KERNEL_ROOT/common/drivers"
+              ln -sfn "$(realpath --relative-to="$DRIVER_DIR" "$KERNEL_ROOT/KernelSU/kernel")" "$DRIVER_DIR/kernelsu"
+              grep -q "obj-.*CONFIG_KSU.*kernelsu/" "$DRIVER_DIR/Makefile" || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> "$DRIVER_DIR/Makefile"
+              grep -q 'source "drivers/kernelsu/Kconfig"' "$DRIVER_DIR/Kconfig" || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' "$DRIVER_DIR/Kconfig"
+              if [ -z "$KSU_CERT_SIZE" ] || [ -z "$KSU_CERT_HASH" ]; then
+                REL_APK=$(mktemp -d)/manager.apk
+                REL_JSON=$(curl -fsSL --retry 3 --max-time 30 "https://api.github.com/repos/LyraVoid/FinaSU/releases/latest")
+                REL_URL=$(printf '%s' "$REL_JSON" | python3 -c "import json,sys; d=json.load(sys.stdin); print(next(a['browser_download_url'] for a in d.get('assets',[]) if a['name'].endswith('.apk')))")
+                curl -fsSL --retry 3 --max-time 300 -o "$REL_APK" "$REL_URL"
+                CERT_INFO=$(python3 "$GITHUB_WORKSPACE/scripts/finasu_compat/extract_manager_cert.py" "$REL_APK" | head -n1)
+                KSU_CERT_SIZE=$(echo "$CERT_INFO" | awk '{print $1}')
+                KSU_CERT_HASH=$(echo "$CERT_INFO" | awk '{print $2}')
+              fi
+              awk -v size="$KSU_CERT_SIZE" -v hash="$KSU_CERT_HASH" '
+                !done && /^ccflags-y \+= -DEXPECTED_HASH=/ {
+                  print
+                  print "KSU_EXPECTED_SIZE2 := " size
+                  print "KSU_EXPECTED_HASH2 := " hash
+                  print "KSU_SECOND_SIGNATURE_RELEASE := 1"
+                  done = 1
+                  next
+                }
+                { print }
+              ' KernelSU/kernel/Kbuild > KernelSU/kernel/Kbuild.new && mv KernelSU/kernel/Kbuild.new KernelSU/kernel/Kbuild
+              bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU finasu
+              ;;
+          esac
+
+          if [ -d "KernelSU/.git" ]; then
+            KSU_LATEST_COMMIT_DATE=$(git -C KernelSU log -1 --date=format:'%Y-%m-%d %H:%M:%S %z' --format='%cd')
+            echo "KSU_LATEST_COMMIT_DATE=$KSU_LATEST_COMMIT_DATE" >> "$GITHUB_ENV"
+          else
+            echo "KSU_LATEST_COMMIT_DATE=未知" >> "$GITHUB_ENV"
+          fi
+
+      - name: 克隆 SUSFS 源码
+        if: inputs.enable_susfs && inputs.ksu_mode != '禁用KSU'
+        run: |
+          set -euo pipefail
+          SUSFS_BRANCH="gki-${{ inputs.android_version }}-${{ inputs.kernel_version }}"
+          for attempt in 1 2 3 4 5; do
+            rm -rf susfs4ksu
+            if git clone https://gitlab.com/simonpunk/susfs4ksu.git -b "$SUSFS_BRANCH" --depth=1 susfs4ksu; then
+              break
+            fi
+            [ "$attempt" -eq 5 ] && { echo "::error::无法获取 SUSFS 分支 $SUSFS_BRANCH"; exit 1; }
+            sleep $((attempt * 10))
+          done
+          SUSFS_LATEST_COMMIT_DATE=$(git -C susfs4ksu log -1 --date=format:'%Y-%m-%d %H:%M:%S %z' --format='%cd')
+          echo "SUSFS_LATEST_COMMIT_DATE=$SUSFS_LATEST_COMMIT_DATE" >> "$GITHUB_ENV"
+          echo "SUSFS 提交: $(git -C susfs4ksu rev-parse HEAD) ($SUSFS_LATEST_COMMIT_DATE)"
+
+      - name: 计算 AnyKernel3 命名版本
+        working-directory: ${{ env.KERNEL_ROOT }}
+        run: |
+          KSU_VERSION=""
+          if [ -n "${{ inputs.ksu_commit }}" ] && [ -d KernelSU/.git ]; then
+            KSU_COUNT=$(git -C KernelSU rev-list --count "${{ inputs.ksu_commit }}" 2>/dev/null || echo "")
+            if [ -n "$KSU_COUNT" ]; then
+              case "${{ inputs.ksu_variant }}" in
+                SukiSU-Nova) KSU_VERSION=$((30000 + KSU_COUNT + 996)) ;;
+                BakaSU)      KSU_VERSION=$((30700 + KSU_COUNT)) ;;
+                FinaSU)      KSU_VERSION=$((30000 + KSU_COUNT)) ;;
+              esac
+            fi
+          fi
+          if [ "${{ inputs.ksu_mode }}" = "禁用KSU" ]; then
+            AK3_NAME="KSU-free-${CONFIG}"
+          elif [ -n "$KSU_VERSION" ]; then
+            AK3_NAME="${{ inputs.ksu_variant }}-${KSU_VERSION}-${CONFIG}"
+          else
+            AK3_NAME="${{ inputs.ksu_variant }}_kernel-${CONFIG}"
+          fi
+          echo "AK3_NAME=$AK3_NAME" >> "$GITHUB_ENV"
+          echo "AnyKernel3 命名: $AK3_NAME"
+
+      - name: 同步 SukiSU-Nova 内核 UAPI 与 seccomp 过滤模式
+        if: inputs.ksu_variant == 'SukiSU-Nova' && inputs.ksu_mode != '禁用KSU'
+        working-directory: ${{ env.KERNEL_ROOT }}
+        run: |
+          bash "$GITHUB_WORKSPACE/scripts/sukisu_uapi_sync/sync.sh" KernelSU
+          bash "$GITHUB_WORKSPACE/scripts/sukisu_seccomp_filter/apply.sh" KernelSU
+
+      - name: 应用 SUSFS 补丁与 Unicode 绕过修复
+        if: inputs.enable_susfs && inputs.ksu_mode != '禁用KSU'
+        working-directory: ${{ env.KERNEL_ROOT }}
+        env:
+          ANDROID_VERSION: ${{ inputs.android_version }}
+          KERNEL_VERSION: ${{ inputs.kernel_version }}
+          KSU_VARIANT: ${{ inputs.ksu_variant }}
+          OS_PATCH_LEVEL: "2026-10"
+          SUB_LEVEL: ${{ inputs.sub_level }}
+          KERNEL_PATCHES: ""
+          LEGACY_SUKISU_CONFIG: ""
+        run: |
+          bash "$GITHUB_WORKSPACE/scripts/susfs_fixes/apply.sh"
+          cd "$KERNEL_ROOT/common"
+          patch -p1 --forward < "$ACTION_BUILD/patches/unicode_bypass_fix_6.1-.patch" || true
+          if [ -f fs/unicode/mkutf8data.c.rej ] && [ -f fs/unicode/mkutf8data.c ] \
+            && ! grep -q 'ignore_init' fs/unicode/mkutf8data.c; then
+            rm -f fs/unicode/*.rej
+          fi
+
+      - name: 集成 NoMount 挂载元模块
+        if: inputs.use_nomount
+        working-directory: ${{ env.KERNEL_ROOT }}/common
+        run: |
+          set -euo pipefail
+          NOMOUNT_SETUP_URL="https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh"
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors "$NOMOUNT_SETUP_URL" | bash -s -- dev
+
+      - name: 添加 BBG 基带保护补丁
+        if: inputs.use_bbg
+        working-directory: ${{ env.KERNEL_ROOT }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 5 -o /tmp/bbg_setup.sh https://github.com/vc-teahouse/Baseband-guard/raw/main/setup.sh
+          sh /tmp/bbg_setup.sh
+          [ -f common/security/baseband-guard/Kconfig ] && grep -q 'baseband-guard' common/security/Makefile
+          sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' common/security/Kconfig
+          bash "$GITHUB_WORKSPACE/scripts/bbg_fixes/fix_blkdev_helper.sh" common
+
+      - name: 应用 Re-Kernel
+        if: inputs.use_rekernel
+        working-directory: ${{ env.KERNEL_ROOT }}
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/rekernel common/drivers/rekernel
+          git clone --depth 1 https://github.com/Sakion-Team/Re-Kernel.git /tmp/rekernel
+          mkdir -p common/drivers/rekernel
+          cp -a /tmp/rekernel/LKM-Source/. common/drivers/rekernel/
+          sed -i 's/^obj-m := rekernel\.o$/obj-$(CONFIG_REKERNEL) += rekernel.o/' common/drivers/rekernel/Makefile
+          grep -qF 'ccflags-$(CONFIG_REKERNEL_LEGACY_NETLINK) += -DLEGACY_NETLINK' common/drivers/rekernel/Makefile || \
+            echo 'ccflags-$(CONFIG_REKERNEL_LEGACY_NETLINK) += -DLEGACY_NETLINK' >> common/drivers/rekernel/Makefile
+          sed -i '/^[[:space:]]*depends on MODULES[[:space:]]*$/d' common/drivers/rekernel/Kconfig
+          grep -qF 'source "drivers/rekernel/Kconfig"' common/drivers/Kconfig || \
+            sed -i '/^endmenu$/i source "drivers/rekernel/Kconfig"' common/drivers/Kconfig
+          grep -qF 'obj-$(CONFIG_REKERNEL) += rekernel/' common/drivers/Makefile || \
+            echo 'obj-$(CONFIG_REKERNEL) += rekernel/' >> common/drivers/Makefile
+          sed -i 's|#include <../android/binder_internal.h>|#include "../android/binder_internal.h"|g' common/drivers/rekernel/rekernel_binder.c
+          grep -qF '#include <linux/seq_file.h>' common/drivers/rekernel/rekernel_binder.c || \
+            sed -i '/#include <linux\/kprobes.h>/a #include <linux/seq_file.h>' common/drivers/rekernel/rekernel_binder.c
+
+      - name: 集成 KPM 内建运行时与 5.10/5.15 CFI 防护
+        working-directory: ${{ env.KERNEL_ROOT }}
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.ksu_variant }}" = "SukiSU-Nova" ]; then
+            UTIL_H="KernelSU/kernel/include/util.h"
+            if [ -f "$UTIL_H" ] && grep -q 'avc_has_perm(&selinux_state, __VA_ARGS__)' "$UTIL_H"; then
+              sed -i -E 's|^#if defined\(KSU_COMPAT_HAS_SELINUX_STATE\)$|#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0) \&\& defined(KSU_COMPAT_HAS_SELINUX_STATE)|' "$UTIL_H"
+            fi
+          fi
+
+          if [ "${{ inputs.kernel_version }}" = "5.15" ]; then
+            KALLSYMS_C="./common/kernel/kallsyms.c"
+            if [ -f "$KALLSYMS_C" ] && grep -qF 'int kallsyms_on_each_symbol' "$KALLSYMS_C" \
+              && grep -qF '#endif /* CONFIG_LIVEPATCH */' "$KALLSYMS_C"; then
+              sed -i '/^#ifdef CONFIG_LIVEPATCH$/,/^int kallsyms_on_each_symbol/ { /^#ifdef CONFIG_LIVEPATCH$/d }' "$KALLSYMS_C"
+              sed -i '/^int kallsyms_on_each_symbol/,/^#endif \/\* CONFIG_LIVEPATCH \*\// { /^#endif \/\* CONFIG_LIVEPATCH \*\//d }' "$KALLSYMS_C"
+            fi
+          fi
+
+          if [ "${{ inputs.ksu_mode }}" != "禁用KSU" ] && [ "${{ inputs.use_kpm }}" = "true" ] && [ "${{ inputs.ksu_variant }}" = "SukiSU-Nova" ]; then
+            chmod +x "$GITHUB_WORKSPACE/scripts/xiaomi_device_support/setup_kpm_builtin.sh"
+            bash "$GITHUB_WORKSPACE/scripts/xiaomi_device_support/setup_kpm_builtin.sh" "$KERNEL_ROOT" "$DEFCONFIG"
+          fi
+
+      - name: 合并小米板级配置与 KABI 安全增强选项
+        working-directory: ${{ env.KERNEL_ROOT }}
+        run: |
+          set -euo pipefail
+          export PATH="$CLANG_DIR/bin:$BT_DIR/bin:$PATH"
+          export LD_LIBRARY_PATH="$CLANG_DIR/lib64:$BT_DIR/lib64:${LD_LIBRARY_PATH:-}"
+
+          OUT_DIR="$KERNEL_ROOT/out"
+          mkdir -p "$OUT_DIR"
+          cp "$DEFCONFIG" "$OUT_DIR/.config"
+
+          MAKE_ARGS=(
+            -C "$KERNEL_ROOT/common"
+            O="$OUT_DIR"
+            ARCH=arm64
+            LLVM=1
+            LLVM_IAS=1
+            CLANG_TRIPLE=aarch64-linux-gnu-
+            PAHOLE="$BT_DIR/bin/pahole"
+            LZ4="$BT_DIR/bin/lz4"
+            HOSTCFLAGS="-I$BT_DIR/include"
+            HOSTLDFLAGS="-Wl,-rpath,$BT_DIR/lib64 -L$BT_DIR/lib64 -fuse-ld=lld --rtlib=compiler-rt"
+          )
+          if [ -n "${{ inputs.make_extra_flags }}" ]; then
+            read -r -a EXTRA_ARR <<< "${{ inputs.make_extra_flags }}"
+            MAKE_ARGS+=("${EXTRA_ARR[@]}")
+          fi
+
+          # 严格对齐 vendor/lineage/build/tasks/kernel.mk 逐个合并板级 fragment
+          make -j"$(nproc --all)" "${MAKE_ARGS[@]}" olddefconfig
+          for frag in ${{ inputs.config_fragments }}; do
+            echo "合并板级配置: $frag"
+            (cd "$OUT_DIR" && "$KERNEL_ROOT/common/scripts/kconfig/merge_config.sh" -m -O "$OUT_DIR" "$OUT_DIR/.config" "$KERNEL_ROOT/common/arch/arm64/configs/$frag")
+            make -j"$(nproc --all)" "${MAKE_ARGS[@]}" olddefconfig
+          done
+
+          FEAT_CFG="$OUT_DIR/ak3_features.config"
+          cat > "$FEAT_CFG" <<'EOF'
+          CONFIG_KALLSYMS_ALL=y
+          CONFIG_IKCONFIG=y
+          CONFIG_IKCONFIG_PROC=y
+          CONFIG_TMPFS_XATTR=y
+          CONFIG_TMPFS_POSIX_ACL=y
+          EOF
+          sed -i 's/^[[:space:]]*//' "$FEAT_CFG"
+
+          if [ "${{ inputs.ksu_mode }}" != "禁用KSU" ]; then
+            echo "CONFIG_KSU=y" >> "$FEAT_CFG"
+            if [ "${{ inputs.ksu_variant }}" = "BakaSU" ]; then
+              echo 'CONFIG_KSU_FULL_NAME_FORMAT="%TAG_NAME%-%COMMIT_SHA%@%REPO_NAME%"' >> "$FEAT_CFG"
+            fi
+            if [ "${{ inputs.enable_susfs }}" = "true" ]; then
+              cat >> "$FEAT_CFG" <<'EOF'
+          CONFIG_KSU_SUSFS=y
+          CONFIG_KSU_SUSFS_SUS_PATH=y
+          CONFIG_KSU_SUSFS_SUS_MOUNT=y
+          CONFIG_KSU_SUSFS_SUS_KSTAT=y
+          CONFIG_KSU_SUSFS_SPOOF_UNAME=y
+          CONFIG_KSU_SUSFS_ENABLE_LOG=y
+          CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
+          CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
+          CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
+          CONFIG_KSU_SUSFS_SUS_MAP=y
+          EOF
+              sed -i 's/^[[:space:]]*//' "$FEAT_CFG"
+              if [ "${{ inputs.ksu_variant }}" = "FinaSU" ] && grep -q '^config KSU_HOOK_SUSFS_INLINE' KernelSU/kernel/Kconfig 2>/dev/null; then
+                echo "CONFIG_KSU_HOOK_SUSFS_INLINE=y" >> "$FEAT_CFG"
+              fi
+            elif [ "${{ inputs.ksu_variant }}" = "SukiSU-Nova" ] && grep -qsE '^[[:space:]]*config[[:space:]]+KSU_SUSFS([[:space:]]|$)' KernelSU/kernel/Kconfig; then
+              echo "# CONFIG_KSU_SUSFS is not set" >> "$FEAT_CFG"
+            fi
+
+            if [ "${{ inputs.use_kpm }}" = "true" ] && { [ "${{ inputs.ksu_variant }}" = "SukiSU-Nova" ] || [ "${{ inputs.ksu_variant }}" = "BakaSU" ]; }; then
+              echo "CONFIG_KPM=y" >> "$FEAT_CFG"
+              [ "${{ inputs.ksu_variant }}" = "SukiSU-Nova" ] && echo "CONFIG_KERNELPATCH_MODULE=y" >> "$FEAT_CFG"
+            elif [ "${{ inputs.ksu_variant }}" = "SukiSU-Nova" ]; then
+              echo "# CONFIG_KPM is not set" >> "$FEAT_CFG"
+            fi
+          fi
+
+          [ "${{ inputs.use_nomount }}" = "true" ] && echo "CONFIG_NOMOUNT=y" >> "$FEAT_CFG"
+          [ "${{ inputs.use_bbg }}" = "true" ] && echo "CONFIG_BBG=y" >> "$FEAT_CFG"
+          if [ "${{ inputs.use_rekernel }}" = "true" ]; then
+            echo "CONFIG_REKERNEL=y" >> "$FEAT_CFG"
+            echo "CONFIG_REKERNEL_NETWORK=y" >> "$FEAT_CFG"
+          fi
+
+          # OSS 内核不打修改 struct net_device 的树外 BBRv3 补丁，保证 qca_cld3_wlan.ko / rmnet.ko
+          # 等外置模块的 MODVERSIONS CRC 100% 不变；直接启用主线树内 BBR + FQ/CAKE + IPSet + TTL。
+          if [ "${{ inputs.use_net_enhance }}" = "true" ]; then
+            cat >> "$FEAT_CFG" <<'EOF'
+          CONFIG_IP_SET=y
+          CONFIG_IP_SET_MAX=65534
+          CONFIG_IP_SET_BITMAP_IP=y
+          CONFIG_IP_SET_BITMAP_IPMAC=y
+          CONFIG_IP_SET_BITMAP_PORT=y
+          CONFIG_IP_SET_HASH_IP=y
+          CONFIG_IP_SET_HASH_IPMARK=y
+          CONFIG_IP_SET_HASH_IPPORT=y
+          CONFIG_IP_SET_HASH_IPPORTIP=y
+          CONFIG_IP_SET_HASH_IPPORTNET=y
+          CONFIG_IP_SET_HASH_IPMAC=y
+          CONFIG_IP_SET_HASH_MAC=y
+          CONFIG_IP_SET_HASH_NETPORTNET=y
+          CONFIG_IP_SET_HASH_NET=y
+          CONFIG_IP_SET_HASH_NETNET=y
+          CONFIG_IP_SET_HASH_NETPORT=y
+          CONFIG_IP_SET_HASH_NETIFACE=y
+          CONFIG_IP_SET_LIST_SET=y
+          CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y
+          CONFIG_NETFILTER_XT_SET=y
+          CONFIG_NETFILTER_XT_TARGET_LOG=y
+          CONFIG_NETFILTER_XT_MATCH_RECENT=y
+          CONFIG_IP6_NF_NAT=y
+          CONFIG_IP6_NF_TARGET_MASQUERADE=y
+          CONFIG_IP_NF_TARGET_REJECT=y
+          CONFIG_IP6_NF_TARGET_REJECT=y
+          CONFIG_TCP_CONG_ADVANCED=y
+          CONFIG_TCP_CONG_BBR=y
+          CONFIG_TCP_CONG_CUBIC=y
+          CONFIG_TCP_CONG_BIC=y
+          CONFIG_TCP_CONG_WESTWOOD=y
+          CONFIG_TCP_CONG_HTCP=y
+          CONFIG_DEFAULT_BBR=y
+          CONFIG_DEFAULT_TCP_CONG="bbr"
+          CONFIG_NET_SCH_FQ=y
+          CONFIG_NET_SCH_FQ_CODEL=y
+          CONFIG_NET_SCH_CAKE=y
+          CONFIG_NET_ACT_CONNMARK=y
+          CONFIG_IP_NF_TARGET_TTL=y
+          CONFIG_IP6_NF_TARGET_HL=y
+          CONFIG_IP6_NF_MATCH_HL=y
+          CONFIG_WIREGUARD=y
+          EOF
+            sed -i 's/^[[:space:]]*//' "$FEAT_CFG"
+            if [ "${{ inputs.kernel_version }}" = "5.10" ]; then
+              sed -i 's/CONFIG_IP_SET_MAX/65534/g' "$KERNEL_ROOT/common/net/netfilter/ipset/ip_set_core.c"
+            fi
+          fi
+
+          (cd "$OUT_DIR" && "$KERNEL_ROOT/common/scripts/kconfig/merge_config.sh" -m -O "$OUT_DIR" "$OUT_DIR/.config" "$FEAT_CFG")
+          make -j"$(nproc --all)" "${MAKE_ARGS[@]}" olddefconfig
+
+          if [ "${{ inputs.use_bbg }}" = "true" ] && grep -q '^CONFIG_LSM=' "$OUT_DIR/.config" \
+            && ! grep -q '^CONFIG_LSM=.*baseband_guard' "$OUT_DIR/.config"; then
+            sed -i 's/^CONFIG_LSM="\([^"]*\)"/CONFIG_LSM="\1,baseband_guard"/' "$OUT_DIR/.config"
+            make -j"$(nproc --all)" "${MAKE_ARGS[@]}" olddefconfig
+          fi
+
+          make -j"$(nproc --all)" "${MAKE_ARGS[@]}" include/config/kernel.release
+          GOT_REL=$(cat "$OUT_DIR/include/config/kernel.release")
+          echo "生成的 UTS_RELEASE: $GOT_REL (期望: ${{ inputs.expected_release }})"
+          if [ "$GOT_REL" != "${{ inputs.expected_release }}" ]; then
+            echo "::error::UTS_RELEASE 不匹配 ($GOT_REL != ${{ inputs.expected_release }})，将导致 ROM 外置模块加载失败"
+            exit 1
+          fi
+
+      - name: 设置构建时间戳
+        env:
+          INPUT_TIME: ${{ inputs.build_time }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$INPUT_TIME" && "$INPUT_TIME" != "N" && "$INPUT_TIME" != "n" ]]; then
+            DATESTR="$(printf '%s' "$INPUT_TIME" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/[[:space:]][[:space:]]*/ /g')"
+          else
+            DATESTR="$(TZ='CST-8' date +'%a %b %d %T UTC %Y')"
+          fi
+          echo "使用构建时间: $DATESTR"
+          echo "KBUILD_BUILD_TIMESTAMP=$DATESTR" >> "$GITHUB_ENV"
+          echo "KBUILD_BUILD_VERSION=1" >> "$GITHUB_ENV"
+          f="$KERNEL_ROOT/common/scripts/mkcompile_h"
+          if [ -f "$f" ]; then
+            perl -pi -e "s{UTS_VERSION=\"\\\$\(echo \\\$UTS_VERSION \\\$CONFIG_FLAGS \\\$TIMESTAMP \\| cut -b -\\\$UTS_LEN\)\"}{UTS_VERSION=\"#1 SMP PREEMPT $DATESTR\"}" "$f"
+          fi
+
+      - name: 编译 OSS 内核 Image
+        id: compile_kernel
+        run: |
+          set -euo pipefail
+          export PATH="$CLANG_DIR/bin:$BT_DIR/bin:$PATH"
+          export LD_LIBRARY_PATH="$CLANG_DIR/lib64:$BT_DIR/lib64:${LD_LIBRARY_PATH:-}"
+
+          LOG_DIR="$GITHUB_WORKSPACE/build-logs"
+          mkdir -p "$LOG_DIR"
+          LOG_FILE="$LOG_DIR/compile.log"
+
+          MAKE_ARGS=(
+            -C "$KERNEL_ROOT/common"
+            O="$KERNEL_ROOT/out"
+            ARCH=arm64
+            LLVM=1
+            LLVM_IAS=1
+            CLANG_TRIPLE=aarch64-linux-gnu-
+            CC="ccache clang"
+            LD=ld.lld
+            PAHOLE="$BT_DIR/bin/pahole"
+            LZ4="$BT_DIR/bin/lz4"
+            HOSTCFLAGS="-I$BT_DIR/include"
+            HOSTLDFLAGS="-Wl,-rpath,$BT_DIR/lib64 -L$BT_DIR/lib64 -fuse-ld=lld --rtlib=compiler-rt"
+          )
+          if [ -n "${{ inputs.make_extra_flags }}" ]; then
+            read -r -a EXTRA_ARR <<< "${{ inputs.make_extra_flags }}"
+            MAKE_ARGS+=("${EXTRA_ARR[@]}")
+          fi
+
+          make -j"$(nproc --all)" "${MAKE_ARGS[@]}" Image 2>&1 | tee "$LOG_FILE"
+          strings "$KERNEL_ROOT/out/arch/arm64/boot/Image" | grep -m1 'Linux version '
+          ccache -s || true
+
+      - name: 上传编译失败日志
+        if: ${{ always() && steps.compile_kernel.outcome == 'failure' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ inputs.ksu_variant }}_kernel-${{ env.CONFIG }}-Build-Logs
+          path: build-logs/
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 9
+
+      - name: 校验 Image IKCFG / Vermagic 并生成 AnyKernel3 刷入包
+        run: |
+          set -euo pipefail
+          IMAGE_PATH="$KERNEL_ROOT/out/arch/arm64/boot/Image"
+
+          EXPECT_KSU="true"
+          [ "${{ inputs.ksu_mode }}" = "禁用KSU" ] && EXPECT_KSU="false"
+          EXPECT_SUSFS="false"
+          [ "${{ inputs.enable_susfs }}" = "true" ] && [ "$EXPECT_KSU" = "true" ] && EXPECT_SUSFS="true"
+          EXPECT_KPM="false"
+          [ "${{ inputs.use_kpm }}" = "true" ] && [ "${{ inputs.ksu_variant }}" = "SukiSU-Nova" ] && [ "$EXPECT_KSU" = "true" ] && EXPECT_KPM="true"
+
+          python3 "$GITHUB_WORKSPACE/scripts/xiaomi_device_support/verify_xiaomi_kmi.py" \
+            "$IMAGE_PATH" \
+            --expect-ksu "$EXPECT_KSU" \
+            --expect-susfs "$EXPECT_SUSFS" \
+            --expect-kpm "$EXPECT_KPM" \
+            --expect-release "${{ inputs.expected_release }}"
+
+          python3 "$GITHUB_WORKSPACE/scripts/xiaomi_device_support/customize_anykernel.py" \
+            --anykernel-dir "$ANYKERNEL3" \
+            --android-version "${{ inputs.android_version }}" \
+            --kernel-version "${{ inputs.kernel_version }}" \
+            --sub-level "${{ inputs.sub_level }}" \
+            --ksu-variant "${{ inputs.ksu_variant }}" \
+            --device-check "${{ inputs.device_check }}" \
+            --device-group "${{ inputs.platform_group }}" \
+            --expected-release "${{ inputs.expected_release }}"
+
+          cp "$IMAGE_PATH" "$ANYKERNEL3/Image"
+          mkdir -p "$GITHUB_WORKSPACE/dist-artifacts"
+          (
+            cd "$ANYKERNEL3"
+            zip -r9 "$GITHUB_WORKSPACE/dist-artifacts/${AK3_NAME}-AnyKernel3.zip" ./*
+          )
+          if [ "${{ inputs.artifact_upload_mode }}" = "上传全部" ]; then
+            cp "$IMAGE_PATH" "$GITHUB_WORKSPACE/dist-artifacts/Image"
+            gzip -n -c -9 "$IMAGE_PATH" > "$GITHUB_WORKSPACE/dist-artifacts/Image.gz"
+          fi
+          ls -lh "$GITHUB_WORKSPACE/dist-artifacts/"
+
+      - name: 收集未跟踪的补丁冲突文件
+        if: always()
+        run: |
+          REJECTS_DIR="$GITHUB_WORKSPACE/patch-rejects"
+          mkdir -p "$REJECTS_DIR"
+          REJ_COUNT=0
+          if [ -d "$KERNEL_ROOT/common/.git" ]; then
+            mapfile -t REJS < <(git -C "$KERNEL_ROOT/common" ls-files --others -- '*.rej')
+            REJ_COUNT=${#REJS[@]}
+            if [ "$REJ_COUNT" -gt 0 ]; then
+              for rel in "${REJS[@]}"; do
+                mkdir -p "$REJECTS_DIR/$(dirname "$rel")"
+                cp "$KERNEL_ROOT/common/$rel" "$REJECTS_DIR/$rel"
+                [ -f "$KERNEL_ROOT/common/${rel%.rej}" ] && cp "$KERNEL_ROOT/common/${rel%.rej}" "$REJECTS_DIR/${rel%.rej}"
+                echo "$rel" >> "$REJECTS_DIR/index.txt"
+              done
+            fi
+          fi
+          echo "发现 $REJ_COUNT 个新增 .rej 文件"
+          echo "REJ_COUNT=$REJ_COUNT" >> "$GITHUB_ENV"
+
+      - name: 上传 AnyKernel3 构建产物
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ env.AK3_NAME }}-AnyKernel3
+          path: dist-artifacts/*
+          if-no-files-found: error
+          compression-level: 9
+
+      - name: 上传补丁冲突文件
+        if: always() && env.REJ_COUNT != '0'
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ inputs.ksu_variant }}_kernel-${{ env.CONFIG }}-Rejects
+          path: patch-rejects/
+          if-no-files-found: ignore
+          compression-level: 9

@@ -3,6 +3,7 @@
 
 import argparse
 import gzip
+import re
 import sys
 from pathlib import Path
 
@@ -32,10 +33,19 @@ def main() -> None:
     parser.add_argument("--expect-ksu", default="true")
     parser.add_argument("--expect-susfs", default="true")
     parser.add_argument("--expect-kpm", default="false")
+    parser.add_argument("--expect-release", default="")
     args = parser.parse_args()
 
+    raw_bytes = args.image.read_bytes()
     cfg = extract_ikcfg(args.image)
     errors: list[str] = []
+
+    m_ver = re.search(rb"Linux version ([^\s]+)\s", raw_bytes)
+    actual_rel = m_ver.group(1).decode("utf-8", errors="replace") if m_ver else ""
+    if args.expect_release and actual_rel != args.expect_release:
+        errors.append(
+            f"Expected UTS_RELEASE '{args.expect_release}', got '{actual_rel or 'missing'}'"
+        )
 
     # Xiaomi vendor_ramdisk/modules.load loads zsmalloc.ko and zram.ko in first_stage_init;
     # built-in =y causes -ENOEXEC duplicate symbol errors and fatal init abort on user builds.
