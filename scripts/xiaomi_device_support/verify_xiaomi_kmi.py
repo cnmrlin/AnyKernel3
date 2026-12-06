@@ -47,14 +47,22 @@ def main() -> None:
         errors.append(f"Expected CONFIG_KSU=y, got {cfg.get('CONFIG_KSU')}")
     if args.expect_susfs.lower() == "true" and cfg.get("CONFIG_KSU_SUSFS") != "y":
         errors.append(f"Expected CONFIG_KSU_SUSFS=y, got {cfg.get('CONFIG_KSU_SUSFS')}")
-    if args.expect_kpm.lower() == "true" and cfg.get("CONFIG_KPM") != "y":
-        errors.append(f"Expected CONFIG_KPM=y, got {cfg.get('CONFIG_KPM')}")
+    if args.expect_kpm.lower() == "true":
+        if cfg.get("CONFIG_KPM") != "y":
+            errors.append(f"Expected CONFIG_KPM=y, got {cfg.get('CONFIG_KPM')}")
+        if cfg.get("CONFIG_KERNELPATCH_MODULE") != "y":
+            errors.append(
+                f"Expected built-in KPM runtime CONFIG_KERNELPATCH_MODULE=y, got {cfg.get('CONFIG_KERNELPATCH_MODULE')}"
+            )
+        if cfg.get("CONFIG_KPM_DEBUG_MISC") == "y":
+            errors.append("CONFIG_KPM_DEBUG_MISC=y must not be enabled in production builds")
 
     print(
         f"IKCFG verified ({len(cfg)} entries): "
         f"KSU={cfg.get('CONFIG_KSU')} SUSFS={cfg.get('CONFIG_KSU_SUSFS')} "
-        f"KPM={cfg.get('CONFIG_KPM')} ZRAM={cfg.get('CONFIG_ZRAM')} "
-        f"ZSMALLOC={cfg.get('CONFIG_ZSMALLOC')} NETFS={cfg.get('CONFIG_NETFS_SUPPORT')}"
+        f"KPM={cfg.get('CONFIG_KPM')} KPM_HOST={cfg.get('CONFIG_KERNELPATCH_MODULE')} "
+        f"ZRAM={cfg.get('CONFIG_ZRAM')} ZSMALLOC={cfg.get('CONFIG_ZSMALLOC')} "
+        f"NETFS={cfg.get('CONFIG_NETFS_SUPPORT')}"
     )
     if errors:
         for err in errors:

@@ -44,13 +44,8 @@ on:
         type: string
         default: ""
       use_kpm:
-        description: "启用 KPM 内核接口 (CONFIG_KPM=y)"
+        description: "启用 KPM 支持 (内建 CONFIG_KPM + KernelPatchModule 运行时，开箱即用)"
         required: true
-        type: boolean
-        default: true
-      patch_kpm:
-        description: "直接向 Image 注入 KPM 加载器 (kptools + kpimg；默认开启，开箱即支持 KPM)"
-        required: false
         type: boolean
         default: true
       use_bbg:
@@ -164,7 +159,6 @@ jobs:
       use_bbg: ${{ inputs.use_bbg }}
       use_net_enhance: ${{ inputs.use_net_enhance }}
       use_kpm: ${{ inputs.use_kpm }}
-      patch_kpm: ${{ inputs.patch_kpm || false }}
       device_check: ${{ inputs.device_check }}
       use_rekernel: ${{ inputs.use_rekernel || false }}
       use_nomount: ${{ inputs.use_nomount || false }}
@@ -198,7 +192,6 @@ jobs:
       use_bbg: ${{ inputs.use_bbg }}
       use_net_enhance: ${{ inputs.use_net_enhance }}
       use_kpm: ${{ inputs.use_kpm }}
-      patch_kpm: ${{ inputs.patch_kpm || false }}
       device_check: ${{ inputs.device_check }}
       use_rekernel: ${{ inputs.use_rekernel || false }}
       use_nomount: ${{ inputs.use_nomount || false }}
