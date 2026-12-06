@@ -84,7 +84,7 @@ on:
       patch_kpm:
         required: false
         type: boolean
-        default: false
+        default: true
       device_check:
         required: false
         type: boolean
@@ -1961,11 +1961,11 @@ jobs:
             SRC_DIR="$KERNEL_ROOT/bazel-bin/common/kernel_aarch64"
           fi
 
-          cp "$SRC_DIR/Image" ./bootimgs/
-          cp "$SRC_DIR/Image.lz4" ./bootimgs/
           cp "$SRC_DIR/Image" ./
-          cp "$SRC_DIR/Image.lz4" ./
+          lz4 -f -9 ./Image ./Image.lz4
           gzip -n -k -f -9 ./Image > ./Image.gz
+          cp ./Image ./bootimgs/
+          cp ./Image.lz4 ./bootimgs/
 
       - name: 创建 AnyKernel3 压缩包
         if: inputs.artifact_upload_mode == '上传全部'
