@@ -50,7 +50,7 @@ on:
         type: boolean
         default: true
       device_check:
-        description: "启用 AnyKernel3 小米机型白名单与子版本强校验"
+        description: "启用 AnyKernel3 小米机型白名单与防降级校验 (支持原生 PixelOS + 澎湃 HyperOS)"
         required: false
         type: boolean
         default: true

@@ -1221,6 +1221,13 @@ jobs:
             echo "::warning::lz4k_oplus.patch 应用失败，可能已应用或上下文不匹配"
           fi
 
+      - name: 修复 6.1 小米 K80 (zorn) DRM 克隆模式校验
+        if: inputs.kernel_version == '6.1'
+        working-directory: ${{ env.KERNEL_ROOT }}/common
+        run: |
+          python3 "$GITHUB_WORKSPACE/scripts/xiaomi_device_support/fix_drm_valid_clones.py" \
+            drivers/gpu/drm/drm_atomic_helper.c
+
       - name: 修复 6.6 WiFi/蓝牙兼容性（三星 + 小米）
         if: inputs.kernel_version == '6.6'
         working-directory: ${{ env.KERNEL_ROOT }}/common
@@ -1927,11 +1934,15 @@ jobs:
           EXPECT_KPM="false"
           [ "${{ inputs.use_kpm }}" = "true" ] && [ "${{ inputs.ksu_variant }}" = "SukiSU-Nova" ] && [ "$EXPECT_KSU" = "true" ] && EXPECT_KPM="true"
 
+          CHECK_DRM_CLONES="false"
+          [ "${{ inputs.kernel_version }}" = "6.1" ] && CHECK_DRM_CLONES="true"
+
           python3 "$GITHUB_WORKSPACE/scripts/xiaomi_device_support/verify_xiaomi_kmi.py" \
             "$SRC_DIR/Image" \
             --expect-ksu "$EXPECT_KSU" \
             --expect-susfs "$EXPECT_SUSFS" \
-            --expect-kpm "$EXPECT_KPM"
+            --expect-kpm "$EXPECT_KPM" \
+            --check-drm-clones "$CHECK_DRM_CLONES"
 
           python3 "$GITHUB_WORKSPACE/scripts/xiaomi_device_support/customize_anykernel.py" \
             --anykernel-dir "$ANYKERNEL3" \
@@ -1939,6 +1950,7 @@ jobs:
             --kernel-version "${{ inputs.kernel_version }}" \
             --sub-level "${ACTUAL_SUBLEVEL}" \
             --ksu-variant "${{ inputs.ksu_variant }}" \
+            --ksu-mode "${{ inputs.ksu_mode }}" \
             --device-check "${{ inputs.device_check }}"
 
       - name: 准备 Boot 镜像
@@ -1956,19 +1968,30 @@ jobs:
           cp "$SRC_DIR/Image" ./
           cp "$SRC_DIR/Image.lz4" ./
           gzip -n -k -f -9 ./Image > ./Image.gz
+          gzip -t ./Image.gz
 
       - name: 创建 AnyKernel3 压缩包
         if: inputs.artifact_upload_mode == '上传全部'
         run: |
+          rm -f "$ANYKERNEL3"/Image*
+          if [ "${{ inputs.kernel_version }}" = "6.1" ]; then
+            cp ./Image.gz "$ANYKERNEL3/Image.gz"
+          else
+            mv ./Image "$ANYKERNEL3/Image"
+          fi
           cd "$ANYKERNEL3"
           ZIP_NAME="${AK3_NAME}-AnyKernel3.zip"
-          mv ../Image ./Image
           zip -r "../$ZIP_NAME" ./*
 
       - name: 整理 AnyKernel3 刷入包 (仅上传模式)
         if: inputs.artifact_upload_mode != '上传全部'
         run: |
-          mv ./Image "$ANYKERNEL3/Image"
+          rm -f "$ANYKERNEL3"/Image*
+          if [ "${{ inputs.kernel_version }}" = "6.1" ]; then
+            cp ./Image.gz "$ANYKERNEL3/Image.gz"
+          else
+            mv ./Image "$ANYKERNEL3/Image"
+          fi
           mkdir -p "$GITHUB_WORKSPACE/AnyKernel3-package"
           cp -a "$ANYKERNEL3/." "$GITHUB_WORKSPACE/AnyKernel3-package/"
 

@@ -34,6 +34,7 @@ def main() -> None:
     parser.add_argument("--expect-susfs", default="true")
     parser.add_argument("--expect-kpm", default="false")
     parser.add_argument("--expect-release", default="")
+    parser.add_argument("--check-drm-clones", default="false")
     args = parser.parse_args()
 
     raw_bytes = args.image.read_bytes()
@@ -66,6 +67,9 @@ def main() -> None:
             )
         if cfg.get("CONFIG_KPM_DEBUG_MISC") == "y":
             errors.append("CONFIG_KPM_DEBUG_MISC=y must not be enabled in production builds")
+
+    if args.check_drm_clones.lower() == "true" and b"failed valid clone check" in raw_bytes:
+        errors.append("drm_atomic_check_valid_clones() is still active in 6.1 Image (breaks zorn CRTC 203 modeset)")
 
     print(
         f"IKCFG verified ({len(cfg)} entries): "
