@@ -1,4 +1,4 @@
-name: 内核构建 - SM8850 (6.12.69)
+name: 内核构建 - SM8850 (popsicle/pandora/pudding/myron)
 
 permissions:
   contents: write
@@ -30,23 +30,35 @@ on:
         type: string
         default: "-android16-6-g43b5ab7e247d-abogki561813157-4k"
       build_time:
-        description: "自定义构建时间 (留空=自动获取当前北京时间) (示例 Tue Dec  1 08:10:00 UTC 2026)"
+        description: "自定义构建时间"
         required: false
         type: string
         default: "Tue Sep  8 15:08:49 UTC 2026"
       use_kpm:
-        description: "KPM 功能（仅SukiSU-Nova支持，开启未修补）"
+        description: "启用 KPM 内核接口 (CONFIG_KPM=y)"
         required: true
         type: boolean
-        default: false
-      droidspaces:
-        description: "Droidspaces 容器支持"
+        default: true
+      patch_kpm:
+        description: "直接向 Image 注入 KPM 加载器 (kptools + kpimg；默认关闭，也可在管理器内修补)"
         required: false
-        type: choice
-        options:
-          - "off"
-          - "on"
-        default: "off"
+        type: boolean
+        default: false
+      use_bbg:
+        description: "启用 BBG 基带保护"
+        required: true
+        type: boolean
+        default: true
+      use_net_enhance:
+        description: "启用 网络增强 (BBRv3 + IPSet + Qdisc + WireGuard)"
+        required: true
+        type: boolean
+        default: true
+      device_check:
+        description: "启用 AnyKernel3 小米机型白名单与子版本强校验"
+        required: false
+        type: boolean
+        default: true
       artifact_upload_mode:
         description: "构建产物上传模式"
         required: true
@@ -64,28 +76,26 @@ on:
           - "禁用SUSFS"
           - "禁用KSU"
         default: "关闭"
-      droidspaces_ntsync:
-        description: "启用 Droidspaces 容器 NTSync 支持（需启用 Droidspaces）"
+      use_nomount:
+        description: "启用 NoMount 挂载元模块（需自行刷入配套模块）"
         required: false
-        type: boolean
-        default: false
-      use_bbg:
-        description: "启用 BBG 基带保护"
-        required: true
-        type: boolean
-        default: false
-      use_net_enhance:
-        description: "启用 网络增强 (BBRv3 + IPSet + Qdisc + CIFS)"
-        required: true
         type: boolean
         default: false
       use_rekernel:
-        description: "启用 Re-Kernel 驱动"
+        description: "启用 Re-Kernel 驱动 (默认关闭)"
         required: false
         type: boolean
         default: false
-      use_nomount:
-        description: "启用 NoMount 挂载元模块（需自行刷入配套模块）"
+      droidspaces:
+        description: "Droidspaces 容器支持"
+        required: false
+        type: choice
+        options:
+          - "off"
+          - "on"
+        default: "off"
+      droidspaces_ntsync:
+        description: "启用 Droidspaces 容器 NTSync 支持"
         required: false
         type: boolean
         default: false
@@ -94,138 +104,9 @@ on:
         required: false
         type: boolean
         default: false
-      supp_op:
-        description: "启用 一加 骁龙8 Elite/Gen5 支持"
-        required: false
-        type: boolean
-        default: false
-  workflow_call:
-    inputs:
-      kernelsu_variant:
-        required: true
-        type: string
-      build_channel:
-        description: "构建通道（从 main.yml 传入；直接触发时取本工作流拉取的管理器来源）"
-        required: false
-        type: string
-        default: "最新 (HEAD)"
-      version:
-        required: false
-        type: string
-        default: "-android16-6-g43b5ab7e247d-abogki561813157-4k"
-      build_time:
-        required: false
-        type: string
-        default: "Tue Sep  8 15:08:49 UTC 2026"
-      use_bbg:
-        required: true
-        type: boolean
-      use_net_enhance:
-        required: true
-        type: boolean
-        default: false
-      use_kpm:
-        required: false
-        type: boolean
-        default: false
-      use_rekernel:
-        required: false
-        type: boolean
-        default: false
-      use_nomount:
-        required: false
-        type: boolean
-        default: false
-      cve_2026_43499_patch:
-        required: false
-        type: boolean
-        default: false
-      ksu_mode:
-        required: false
-        type: string
-        default: "关闭"
-      supp_op:
-        required: false
-        type: boolean
-      droidspaces:
-        required: false
-        type: string
-        default: "off"
-      artifact_upload_mode:
-        required: false
-        type: string
-        default: "上传全部"
-      droidspaces_ntsync:
-        required: false
-        type: boolean
-        default: false
-      called_from_main:
-        description: "是否从 main.yml 调用（内部使用）"
-        required: false
-        type: boolean
-        default: false
-      ksu_commit:
-        description: "官方最新上传构建的 KernelSU 提交（从 main.yml 传入；直接触发时自动取本工作流拉取的管理器构建）"
-        required: false
-        type: string
-        default: ""
-
-      ksu_cert_size:
-        description: "FinaSU 管理器签名证书 DER 尺寸（从 main.yml 传入；直接触发时自动取本工作流拉取的管理器证书）"
-        required: false
-        type: string
-        default: ""
-
-      ksu_cert_hash:
-        description: "FinaSU 管理器签名证书 SHA256（从 main.yml 传入；直接触发时自动取本工作流拉取的管理器证书）"
-        required: false
-        type: string
-        default: ""
 
 jobs:
-  build-kernels-a16-6-12:
-    name: "6.12.${{ matrix.display_sub || matrix.sub_level }}-${{ matrix.os_patch_level }}"
-    needs: get-ksu-manager
-    # 管理器作业被跳过（called_from_main）或失败时不阻塞构建；ksuCommit 为空时回退传入值或 main HEAD
-    if: ${{ !cancelled() }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - sub_level: "69"
-            os_patch_level: "2026-03"
-    uses: ./.github/workflows/build.yml
-    secrets: inherit
-    with:
-      android_version: "android16"
-      kernel_version: "6.12"
-      sub_level: ${{ matrix.sub_level }}
-      display_sub: ${{ matrix.display_sub || '' }}
-      os_patch_level: ${{ matrix.os_patch_level }}
-      ksu_variant: ${{ inputs.kernelsu_variant }}
-      build_channel: ${{ inputs.build_channel }}
-      ksu_commit: ${{ inputs.ksu_commit || needs.get-ksu-manager.outputs.ksuCommit }}
-      ksu_cert_size: ${{ inputs.ksu_cert_size || needs.get-ksu-manager.outputs.managerCertSize }}
-      ksu_cert_hash: ${{ inputs.ksu_cert_hash || needs.get-ksu-manager.outputs.managerCertHash }}
-      version: ${{ inputs.version || '' }}
-      build_time: ${{ inputs.build_time || '' }}
-      use_zram: false
-      use_bbg: ${{ inputs.use_bbg }}
-      use_net_enhance: ${{ inputs.use_net_enhance }}
-      use_kpm: ${{ inputs.use_kpm || false }}
-      use_rekernel: ${{ inputs.use_rekernel || false }}
-      use_nomount: ${{ inputs.use_nomount || false }}
-      cve_2026_43499_patch: ${{ inputs.cve_2026_43499_patch }}
-      supp_op: ${{ inputs.supp_op || false }}
-      enable_susfs: ${{ inputs.ksu_mode != '禁用SUSFS' && inputs.ksu_mode != '禁用KSU' }}
-      ksu_mode: ${{ inputs.ksu_mode }}
-      droidspaces: ${{ inputs.droidspaces || 'off' }}
-      droidspaces_ntsync: ${{ inputs.droidspaces_ntsync || false }}
-      artifact_upload_mode: ${{ inputs.artifact_upload_mode }}
-
-  # 仅在直接触发时运行，从 main.yml 调用时跳过
   get-ksu-manager:
-    if: ${{ !inputs.called_from_main }}
     uses: ./.github/workflows/get-manager.yml
     secrets: inherit
     with:
@@ -236,11 +117,45 @@ jobs:
       use_zram: false
       use_bbg: ${{ inputs.use_bbg }}
       use_net_enhance: ${{ inputs.use_net_enhance }}
-      use_rekernel: ${{ inputs.use_rekernel }}
+      use_rekernel: ${{ inputs.use_rekernel || false }}
       use_kpm: ${{ inputs.use_kpm }}
-      cve_2026_43499_patch: ${{ inputs.cve_2026_43499_patch }}
+      cve_2026_43499_patch: ${{ inputs.cve_2026_43499_patch || false }}
       droidspaces: ${{ inputs.droidspaces || 'off' }}
       droidspaces_ntsync: ${{ inputs.droidspaces_ntsync || false }}
       artifact_upload_mode: ${{ inputs.artifact_upload_mode }}
       version: ${{ inputs.version || '' }}
       build_time: ${{ inputs.build_time || '' }}
+
+  build-sm8850-69:
+    name: "SM8850 6.12.69 (popsicle/pandora/pudding/myron)"
+    needs: get-ksu-manager
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/build.yml
+    secrets: inherit
+    with:
+      android_version: "android16"
+      kernel_version: "6.12"
+      sub_level: "69"
+      os_patch_level: "2026-03"
+      ksu_variant: ${{ inputs.kernelsu_variant }}
+      build_channel: ${{ inputs.build_channel }}
+      ksu_commit: ${{ needs.get-ksu-manager.outputs.ksuCommit }}
+      ksu_cert_size: ${{ needs.get-ksu-manager.outputs.managerCertSize }}
+      ksu_cert_hash: ${{ needs.get-ksu-manager.outputs.managerCertHash }}
+      version: ${{ inputs.version || '-android16-6-g43b5ab7e247d-abogki561813157-4k' }}
+      build_time: ${{ inputs.build_time || 'Tue Sep  8 15:08:49 UTC 2026' }}
+      use_zram: false
+      use_bbg: ${{ inputs.use_bbg }}
+      use_net_enhance: ${{ inputs.use_net_enhance }}
+      use_kpm: ${{ inputs.use_kpm }}
+      patch_kpm: ${{ inputs.patch_kpm || false }}
+      device_check: ${{ inputs.device_check }}
+      use_rekernel: ${{ inputs.use_rekernel || false }}
+      use_nomount: ${{ inputs.use_nomount || false }}
+      cve_2026_43499_patch: ${{ inputs.cve_2026_43499_patch || false }}
+      supp_op: false
+      enable_susfs: ${{ inputs.ksu_mode != '禁用SUSFS' && inputs.ksu_mode != '禁用KSU' }}
+      ksu_mode: ${{ inputs.ksu_mode }}
+      droidspaces: ${{ inputs.droidspaces || 'off' }}
+      droidspaces_ntsync: ${{ inputs.droidspaces_ntsync || false }}
+      artifact_upload_mode: ${{ inputs.artifact_upload_mode }}

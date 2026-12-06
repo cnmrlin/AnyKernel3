@@ -68,7 +68,7 @@ on:
       use_zram:
         required: true
         type: boolean
-        default: true
+        default: false
       use_bbg:
         required: true
         type: boolean
@@ -81,6 +81,14 @@ on:
         required: true
         type: boolean
         default: false
+      patch_kpm:
+        required: false
+        type: boolean
+        default: false
+      device_check:
+        required: false
+        type: boolean
+        default: true
       use_rekernel:
         required: false
         type: boolean
@@ -1335,6 +1343,8 @@ jobs:
           # blkdev_put_no_open 在 Linux 6.9+ 已移入私有头 block/blk.h（6.15+ 为双参
           # 形态），导致 android17-6.18 编译报隐式声明；按头文件实际内容打兼容补丁
           bash "$GITHUB_WORKSPACE/scripts/bbg_fixes/fix_blkdev_helper.sh" common
+          # Linux 6.12+ 静态核算 MAX_LSM_COUNT（GKI 默认 5 槽），启用 BBG 需预留槽位避免开机 panic
+          python3 "$GITHUB_WORKSPACE/scripts/bbg_fixes/reserve_lsm_slot.py" common/include/linux/lsm_count.h
 
       - name: 应用网络增强（BBRv3 / IPSet / Qdisc / CIFS）
         if: inputs.use_net_enhance
@@ -1481,32 +1491,13 @@ jobs:
             set_config "CONFIG_$cfg" y
           done
 
-          # CIFS 网络文件系统（NETFS_SUPPORT 为隐藏符号，由 Kconfig 按需选中）
-          for cfg in CIFS NETWORK_FILESYSTEMS KEYS CIFS_XATTR CIFS_POSIX; do
-            set_config "CONFIG_$cfg" y
-          done
-
-          # CIFS=y 会把其 Kconfig select 的 NETFS_SUPPORT / CRYPTO_LIB_ARC4 一并提升
-          # 为内建，而 GKI 模块清单仍期待对应 .ko，dist 阶段产物校验将失败，需删除
-          # 对应条目。清单位置随版本变化：6.12 及更早版本在根 modules.bzl，6.18 起
-          # 迁移到 bazel/modules_private.bzl（根 modules.bzl 仅为转发 shim）。
-          # libarc4 仅在 CIFS Kconfig 声明 select 的版本（6.18+）需要处理，更早版本
-          # 由 CONFIG_PPP_MPPE=m 维持为模块，删除反而破坏其依赖。
-          if grep -q '^CONFIG_CIFS=y$' "$DEFCONFIG"; then
-            for MODULE_LIST in modules.bzl bazel/modules_private.bzl; do
-              [ -f "$MODULE_LIST" ] || continue
-              sed -i '/"fs\/netfs\/netfs\.ko",/d' "$MODULE_LIST"
-              if grep -q 'select CRYPTO_LIB_ARC4' fs/smb/client/Kconfig 2>/dev/null || grep -q 'select CRYPTO_LIB_ARC4' fs/cifs/Kconfig 2>/dev/null; then
-                sed -i '/"lib\/crypto\/libarc4\.ko",/d' "$MODULE_LIST"
-              fi
-            done
-          fi
+          # 不强制内建 CIFS：CIFS=y 会连带提升 NETFS_SUPPORT=y，与小米 dada/haotian/SM8850
+          # 的外置 netfs.ko 发生导出符号重名冲突；保持原厂模块化布局
 
           # 写后校验：关键符号必须落盘
           grep -q '^CONFIG_IP_SET=y$' "$DEFCONFIG" || net_fail "IPSet 配置写入校验失败"
           grep -q '^CONFIG_IP_SET_MAX=65534$' "$DEFCONFIG" || net_fail "IPSet 集合数上限配置写入校验失败"
           grep -q '^CONFIG_NET_SCH_FQ=y$' "$DEFCONFIG" || net_fail "FQ qdisc 配置写入校验失败"
-          grep -q '^CONFIG_CIFS=y$' "$DEFCONFIG" || net_fail "CIFS 配置写入校验失败"
           if [ -n "$BBR3_PATCH" ]; then
             grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr3"$' "$DEFCONFIG" || net_fail "BBRv3 默认拥塞控制配置写入校验失败"
           else
@@ -1921,6 +1912,45 @@ jobs:
           retention-days: 7
           compression-level: 9
 
+      - name: 校验小米设备模块兼容性与打包配置
+        run: |
+          if [ "${{ inputs.android_version }}" == "android12" ] || [ "${{ inputs.android_version }}" == "android13" ]; then
+            SRC_DIR="$KERNEL_ROOT/out/${{ inputs.android_version }}-${{ inputs.kernel_version }}/dist"
+          else
+            SRC_DIR="$KERNEL_ROOT/bazel-bin/common/kernel_aarch64"
+          fi
+
+          EXPECT_KSU="true"
+          [ "${{ inputs.ksu_mode }}" = "禁用KSU" ] && EXPECT_KSU="false"
+          EXPECT_SUSFS="false"
+          [ "${{ inputs.enable_susfs }}" = "true" ] && [ "$EXPECT_KSU" = "true" ] && EXPECT_SUSFS="true"
+          EXPECT_KPM="false"
+          [ "${{ inputs.use_kpm }}" = "true" ] && [ "${{ inputs.ksu_variant }}" = "SukiSU-Nova" ] && EXPECT_KPM="true"
+
+          python3 "$GITHUB_WORKSPACE/scripts/xiaomi_device_support/verify_xiaomi_kmi.py" \
+            "$SRC_DIR/Image" \
+            --expect-ksu "$EXPECT_KSU" \
+            --expect-susfs "$EXPECT_SUSFS" \
+            --expect-kpm "$EXPECT_KPM"
+
+          python3 "$GITHUB_WORKSPACE/scripts/xiaomi_device_support/customize_anykernel.py" \
+            --anykernel-dir "$ANYKERNEL3" \
+            --android-version "${{ inputs.android_version }}" \
+            --kernel-version "${{ inputs.kernel_version }}" \
+            --sub-level "${ACTUAL_SUBLEVEL}" \
+            --ksu-variant "${{ inputs.ksu_variant }}" \
+            --device-check "${{ inputs.device_check }}"
+
+      - name: 注入 KPM 加载器 (KernelPatch kpimg)
+        if: inputs.patch_kpm && inputs.use_kpm && inputs.ksu_variant == 'SukiSU-Nova' && inputs.ksu_mode != '禁用KSU'
+        run: |
+          SRC_DIR="$KERNEL_ROOT/bazel-bin/common/kernel_aarch64"
+          if [ "${{ inputs.android_version }}" == "android12" ] || [ "${{ inputs.android_version }}" == "android13" ]; then
+            SRC_DIR="$KERNEL_ROOT/out/${{ inputs.android_version }}-${{ inputs.kernel_version }}/dist"
+          fi
+          chmod +x "$GITHUB_WORKSPACE/scripts/xiaomi_device_support/patch_kpm.sh"
+          bash "$GITHUB_WORKSPACE/scripts/xiaomi_device_support/patch_kpm.sh" "$KERNEL_ROOT" "$SRC_DIR/Image"
+
       - name: 准备 Boot 镜像
         run: |
           mkdir -p bootimgs
@@ -1989,16 +2019,22 @@ jobs:
         run: |
           gzip -n -k -f -9 ./Image > ./Image.gz
 
-          $MKBOOTIMG --header_version 4 --kernel Image --output boot.img
-          $AVBTOOL add_hash_footer --partition_name boot --partition_size $((64 * 1024 * 1024)) --image boot.img --algorithm SHA256_RSA2048 --key $BOOT_SIGN_KEY_PATH
+          CMDLINE_ARGS=()
+          if [ "${{ inputs.android_version }}-${{ inputs.kernel_version }}" = "android15-6.6" ]; then
+            CMDLINE_ARGS=(--cmdline "arm64.nomte")
+          fi
+          PART_SIZE=$((96 * 1024 * 1024))
+
+          $MKBOOTIMG --header_version 4 --kernel Image "${CMDLINE_ARGS[@]}" --output boot.img
+          $AVBTOOL add_hash_footer --partition_name boot --partition_size "$PART_SIZE" --image boot.img --algorithm SHA256_RSA2048 --key $BOOT_SIGN_KEY_PATH
           cp ./boot.img ../${{ inputs.android_version }}-${{ inputs.kernel_version }}.${NAME_SUBLEVEL}-${{ inputs.os_patch_level }}-boot.img
 
-          $MKBOOTIMG --header_version 4 --kernel Image.gz --output boot-gz.img
-          $AVBTOOL add_hash_footer --partition_name boot --partition_size $((64 * 1024 * 1024)) --image boot-gz.img --algorithm SHA256_RSA2048 --key $BOOT_SIGN_KEY_PATH
+          $MKBOOTIMG --header_version 4 --kernel Image.gz "${CMDLINE_ARGS[@]}" --output boot-gz.img
+          $AVBTOOL add_hash_footer --partition_name boot --partition_size "$PART_SIZE" --image boot-gz.img --algorithm SHA256_RSA2048 --key $BOOT_SIGN_KEY_PATH
           cp ./boot-gz.img ../${{ inputs.android_version }}-${{ inputs.kernel_version }}.${NAME_SUBLEVEL}-${{ inputs.os_patch_level }}-boot-gz.img
 
-          $MKBOOTIMG --header_version 4 --kernel Image.lz4 --output boot-lz4.img
-          $AVBTOOL add_hash_footer --partition_name boot --partition_size $((64 * 1024 * 1024)) --image boot-lz4.img --algorithm SHA256_RSA2048 --key $BOOT_SIGN_KEY_PATH
+          $MKBOOTIMG --header_version 4 --kernel Image.lz4 "${CMDLINE_ARGS[@]}" --output boot-lz4.img
+          $AVBTOOL add_hash_footer --partition_name boot --partition_size "$PART_SIZE" --image boot-lz4.img --algorithm SHA256_RSA2048 --key $BOOT_SIGN_KEY_PATH
           cp ./boot-lz4.img ../${{ inputs.android_version }}-${{ inputs.kernel_version }}.${NAME_SUBLEVEL}-${{ inputs.os_patch_level }}-boot-lz4.img
 
       - name: 收集补丁冲突文件
