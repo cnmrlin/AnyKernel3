@@ -130,6 +130,7 @@ jobs:
       ksu_variant: ${{ inputs.kernelsu_variant }}
       build_channel: ${{ inputs.build_channel }}
       ksu_commit: ${{ needs.get-ksu-manager.outputs.ksuCommit }}
+      ksu_version: ${{ needs.get-ksu-manager.outputs.managerVer || needs.get-ksu-manager.outputs.ksuVer }}
       ksu_cert_size: ${{ needs.get-ksu-manager.outputs.managerCertSize }}
       ksu_cert_hash: ${{ needs.get-ksu-manager.outputs.managerCertHash }}
       build_time: ${{ inputs.build_time || '' }}
@@ -166,6 +167,7 @@ jobs:
       ksu_variant: ${{ inputs.kernelsu_variant }}
       build_channel: ${{ inputs.build_channel }}
       ksu_commit: ${{ needs.get-ksu-manager.outputs.ksuCommit }}
+      ksu_version: ${{ needs.get-ksu-manager.outputs.managerVer || needs.get-ksu-manager.outputs.ksuVer }}
       ksu_cert_size: ${{ needs.get-ksu-manager.outputs.managerCertSize }}
       ksu_cert_hash: ${{ needs.get-ksu-manager.outputs.managerCertHash }}
       build_time: ${{ inputs.build_time || '' }}

@@ -95,7 +95,7 @@ jobs:
       droidspaces: "off"
       droidspaces_ntsync: false
       artifact_upload_mode: ${{ inputs.artifact_upload_mode }}
-      version: "-gki-9-00003-gd71fd424f497"
+      version: "-gki-9-00003-gd71fd424f497-ab14313284"
       build_time: ${{ inputs.build_time || '' }}
 
   build-sm8450-269:
@@ -115,12 +115,13 @@ jobs:
       base_patch: "scripts/xiaomi_device_support/patches/sm8450-d71fd424f497.patch.gz"
       expected_tree: "c568b911a7ce8c68490a233518e91a9d187f5706"
       scmversion: "-gd71fd424f497"
-      expected_release: "5.10.269-gki-9-00003-gd71fd424f497"
+      expected_release: "5.10.269-gki-9-00003-gd71fd424f497-ab14313284"
       config_fragments: "vendor/waipio_GKI.config vendor/xiaomi_GKI.config vendor/zeus_GKI.config vendor/debugfs.config"
       make_extra_flags: "TARGET_BOARD_PLATFORM=taro TARGET_PRODUCT=zeus"
       ksu_variant: ${{ inputs.kernelsu_variant }}
       build_channel: ${{ inputs.build_channel }}
       ksu_commit: ${{ needs.get-ksu-manager.outputs.ksuCommit }}
+      ksu_version: ${{ needs.get-ksu-manager.outputs.managerVer || needs.get-ksu-manager.outputs.ksuVer }}
       ksu_cert_size: ${{ needs.get-ksu-manager.outputs.managerCertSize }}
       ksu_cert_hash: ${{ needs.get-ksu-manager.outputs.managerCertHash }}
       build_time: ${{ inputs.build_time || '' }}

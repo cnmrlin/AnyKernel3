@@ -40,7 +40,7 @@ def main() -> None:
     cfg = extract_ikcfg(args.image)
     errors: list[str] = []
 
-    m_ver = re.search(rb"Linux version ([^\s]+)\s", raw_bytes)
+    m_ver = re.search(rb"Linux version ([0-9]+\.[0-9]+\.[0-9]+[^\s]*)\s", raw_bytes)
     actual_rel = m_ver.group(1).decode("utf-8", errors="replace") if m_ver else ""
     if args.expect_release and actual_rel != args.expect_release:
         errors.append(

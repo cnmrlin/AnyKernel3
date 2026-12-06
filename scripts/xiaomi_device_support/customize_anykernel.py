@@ -10,7 +10,7 @@ NAMED_GROUPS = {
         "devices": ["zeus", "diting", "mondrian"],
         "models": "Xiaomi 12 Pro / Redmi K50 Ultra / Redmi K60",
         "nomte": False,
-        "expected_release": "5.10.269-gki-9-00003-gd71fd424f497",
+        "expected_release": "5.10.269-gki-9-00003-gd71fd424f497-ab14313284",
     },
     "sm8550-main": {
         "platform": "SM8550",

@@ -58,6 +58,10 @@ on:
         required: false
         type: string
         default: ""
+      ksu_version:
+        required: false
+        type: string
+        default: ""
       ksu_cert_size:
         required: false
         type: string
@@ -351,18 +355,24 @@ jobs:
           set -euo pipefail
           case "${{ inputs.ksu_variant }}" in
             "SukiSU-Nova")
-              curl -LSs --retry 5 "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/raw/branch/main/kernel/setup.sh" | bash -s -- "$BRANCH"
-              git -C KernelSU fetch origin main:refs/remotes/origin/main 2>/dev/null || true
-              if [ -n "$KSU_COMMIT" ]; then
-                git -C KernelSU fetch origin "$KSU_COMMIT" 2>/dev/null || true
-                if ! git -C KernelSU cat-file -e "$KSU_COMMIT^{commit}" 2>/dev/null; then
-                  echo "::error::官方构建提交 $KSU_COMMIT 不在 KernelSU 仓库中"
-                  exit 1
+              for attempt in 1 2 3 4 5; do
+                rm -rf KernelSU
+                if git clone --depth 1 -b "$BRANCH" https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git KernelSU; then
+                  break
                 fi
-              fi
-              # 为 version.mk 的远端 API 查询加上超时上限，避免偶发网络半开阻塞 make
+                [ "$attempt" -eq 5 ] && { echo "::error::克隆 SukiSU ($BRANCH) 失败"; exit 1; }
+                sleep $((attempt * 5))
+              done
+              DRIVER_DIR="$KERNEL_ROOT/common/drivers"
+              ln -sfn "$(realpath --relative-to="$DRIVER_DIR" "$KERNEL_ROOT/KernelSU/kernel")" "$DRIVER_DIR/kernelsu"
+              grep -q 'kernelsu/' "$DRIVER_DIR/Makefile" || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> "$DRIVER_DIR/Makefile"
+              grep -q 'source "drivers/kernelsu/Kconfig"' "$DRIVER_DIR/Kconfig" || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' "$DRIVER_DIR/Kconfig"
               if [ -f KernelSU/kernel/kbuild-config/version.mk ]; then
+                sed -i '/fetch --unshallow/d' KernelSU/kernel/kbuild-config/version.mk
                 sed -i 's|CURL_BIN := \(.*\)curl$|CURL_BIN := \1curl --connect-timeout 10 --max-time 20|' KernelSU/kernel/kbuild-config/version.mk
+                if [ -n "${{ inputs.ksu_version }}" ]; then
+                  sed -i "s|^KSU_VERSION[[:space:]]*:=.*|KSU_VERSION := ${{ inputs.ksu_version }}|" KernelSU/kernel/kbuild-config/version.mk
+                fi
               fi
               bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU sukisu
               ;;
@@ -439,8 +449,8 @@ jobs:
       - name: 计算 AnyKernel3 命名版本
         working-directory: ${{ env.KERNEL_ROOT }}
         run: |
-          KSU_VERSION=""
-          if [ -n "${{ inputs.ksu_commit }}" ] && [ -d KernelSU/.git ]; then
+          KSU_VERSION="${{ inputs.ksu_version }}"
+          if [ -z "$KSU_VERSION" ] && [ -n "${{ inputs.ksu_commit }}" ] && [ -d KernelSU/.git ]; then
             KSU_COUNT=$(git -C KernelSU rev-list --count "${{ inputs.ksu_commit }}" 2>/dev/null || echo "")
             if [ -n "$KSU_COUNT" ]; then
               case "${{ inputs.ksu_variant }}" in
@@ -695,14 +705,22 @@ jobs:
           (cd "$OUT_DIR" && "$KERNEL_ROOT/common/scripts/kconfig/merge_config.sh" -m -O "$OUT_DIR" "$OUT_DIR/.config" "$FEAT_CFG")
           make -j"$(nproc --all)" "${MAKE_ARGS[@]}" olddefconfig
 
+          # 与 build.yml 5.10/5.15 LTO=thin 及 LineageOS kernel.mk KERNEL_LTO=thin 一致：
+          # 切换 LTO_CLANG_FULL -> LTO_CLANG_THIN（保持 CONFIG_CFI_CLANG=y、CONFIG_CFI_CLANG_SHADOW=y、
+          # MODVERSIONS 与 vermagic 完全不变），避免 GitHub 16GB Runner 在 Full-LTO + DWARF4 单体链接时内存触顶被宿主强杀。
+          "$KERNEL_ROOT/common/scripts/config" --file "$OUT_DIR/.config" \
+            -e LTO_CLANG \
+            -d LTO_NONE \
+            -e LTO_CLANG_THIN \
+            -d LTO_CLANG_FULL
           if [ "${{ inputs.use_bbg }}" = "true" ] && grep -q '^CONFIG_LSM=' "$OUT_DIR/.config" \
             && ! grep -q '^CONFIG_LSM=.*baseband_guard' "$OUT_DIR/.config"; then
             sed -i 's/^CONFIG_LSM="\([^"]*\)"/CONFIG_LSM="\1,baseband_guard"/' "$OUT_DIR/.config"
-            make -j"$(nproc --all)" "${MAKE_ARGS[@]}" olddefconfig
           fi
+          make -j"$(nproc --all)" "${MAKE_ARGS[@]}" olddefconfig
 
-          make -j"$(nproc --all)" "${MAKE_ARGS[@]}" include/config/kernel.release
-          GOT_REL=$(cat "$OUT_DIR/include/config/kernel.release")
+          make -j"$(nproc --all)" "${MAKE_ARGS[@]}" include/generated/utsrelease.h
+          GOT_REL=$(sed -n 's/^#define UTS_RELEASE "\(.*\)"$/\1/p' "$OUT_DIR/include/generated/utsrelease.h")
           echo "生成的 UTS_RELEASE: $GOT_REL (期望: ${{ inputs.expected_release }})"
           if [ "$GOT_REL" != "${{ inputs.expected_release }}" ]; then
             echo "::error::UTS_RELEASE 不匹配 ($GOT_REL != ${{ inputs.expected_release }})，将导致 ROM 外置模块加载失败"
