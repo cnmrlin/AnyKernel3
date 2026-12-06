@@ -14,6 +14,17 @@ SLOT_BLOCK = """#if IS_ENABLED(CONFIG_BBG)
 """
 
 
+def max_lsm_definition(text: str) -> tuple[int, int, str]:
+    m = re.search(r"^#define[ \t]+MAX_LSM_COUNT\b", text, re.M)
+    if not m:
+        raise ValueError("MAX_LSM_COUNT definition not found")
+    lines = iter(text[m.start() :].splitlines(keepends=True))
+    defn = next(lines)
+    while defn.rstrip().endswith("\\"):
+        defn += next(lines)
+    return m.start(), m.start() + len(defn), defn
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         sys.exit("Usage: reserve_lsm_slot.py <include/linux/lsm_count.h>")
@@ -27,18 +38,21 @@ def main() -> None:
         print("BBG_ENABLED already present in lsm_count.h, skip")
         return
 
-    m = re.search(r"^#define[ \t]+MAX_LSM_COUNT\b[^\n]*(?:\\\n[^\n]*)*", text, re.M)
-    if not m or "COUNT_LSMS" not in m.group(0):
-        sys.exit(f"{path}: unexpected MAX_LSM_COUNT definition")
+    try:
+        start, end, defn = max_lsm_definition(text)
+    except (ValueError, StopIteration) as exc:
+        sys.exit(f"{path}: {exc}")
 
-    defn = m.group(0)
+    if "COUNT_LSMS" not in defn:
+        sys.exit(f"{path}: MAX_LSM_COUNT does not use COUNT_LSMS")
+
     idx = defn.index("COUNT_LSMS")
     paren = defn.index("(", idx)
     nl = defn.find("\n", paren)
     insert_at = nl + 1 if nl != -1 else paren + 1
     new_defn = defn[:insert_at] + "\t\tBBG_ENABLED\t\t\\\n" + defn[insert_at:]
 
-    updated = text[: m.start()] + SLOT_BLOCK + new_defn + text[m.end() :]
+    updated = text[:start] + SLOT_BLOCK + new_defn + text[end:]
     path.write_text(updated, encoding="utf-8", errors="surrogateescape")
     print(f"Reserved BBG_ENABLED slot in {path}")
 
