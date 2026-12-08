@@ -40,6 +40,7 @@ NAMED_GROUPS = {
         "platform": "SM8650 (PixelOS / HyperOS)",
         "devices": ["shennong", "houji", "aurora", "zorn", "manet"],
         "models": "Xiaomi 14 Pro / 14 / 14 Ultra / REDMI K80 / K70 Pro",
+        "board_platform": "pineapple",
         "nomte": False,
         "kmi_tag": "android14-11",
         "expected_release": "",
@@ -48,22 +49,25 @@ NAMED_GROUPS = {
         "platform": "SM8650 6.1.138 (PixelOS / HyperOS 2-3)",
         "devices": ["manet", "shennong", "houji", "aurora", "zorn"],
         "models": "Redmi K70 Pro / SM8650 (<=6.1.138)",
+        "board_platform": "pineapple",
         "nomte": False,
         "kmi_tag": "android14-11",
         "expected_release": "",
     },
     "sm8750": {
         "platform": "SM8750 (PixelOS / HyperOS)",
-        "devices": ["dada", "haotian", "warsaw"],
-        "models": "Xiaomi 15 / 15 Pro / REDMI K90 Ultra",
+        "devices": ["dada", "haotian", "warsaw", "warsaw_y"],
+        "models": "Xiaomi 15 / 15 Pro / REDMI K90 Ultra / K100",
+        "board_platform": "sun",
         "nomte": True,
         "kmi_tag": "android15-8",
         "expected_release": "",
     },
     "sm8850": {
         "platform": "SM8850 (PixelOS / HyperOS)",
-        "devices": ["popsicle", "pandora", "pudding", "myron"],
-        "models": "Xiaomi 17 Pro Max / 17 Pro / 17 / 17 Ultra",
+        "devices": ["popsicle", "pandora", "pudding", "nezha", "myron"],
+        "models": "Xiaomi 17 Pro Max / 17 Pro / 17 / 17 Ultra / REDMI K90 Pro Max",
+        "board_platform": "canoe",
         "nomte": False,
         "kmi_tag": "android16-6",
         "expected_release": "",
@@ -108,6 +112,7 @@ def main() -> None:
         platform = group["platform"]
         devices = group["devices"]
         models = group["models"]
+        board_platform = group.get("board_platform", "")
         nomte = group["nomte"]
         kmi_tag = group.get("kmi_tag", "")
         expected_rel = args.expected_release or group.get("expected_release", "")
@@ -115,6 +120,7 @@ def main() -> None:
         platform = f"{args.android_version}-{args.kernel_version}"
         devices = []
         models = "Generic GKI"
+        board_platform = ""
         nomte = args.kernel_version == "6.6"
         kmi_tag = ""
         expected_rel = args.expected_release
@@ -137,9 +143,10 @@ normalize_codename() {{
     houjiin) echo "houji" ;;
     aurorain) echo "aurora" ;;
     manetin) echo "manet" ;;
-    warsawy|warsawin) echo "warsaw" ;;
+    warsaw_y|warsawy|warsawin) echo "warsaw" ;;
     dadain) echo "dada" ;;
     puddingin) echo "pudding" ;;
+    nezhain) echo "nezha" ;;
     myronin) echo "myron" ;;
     zeusin) echo "zeus" ;;
     ditingin) echo "diting" ;;
@@ -191,6 +198,17 @@ for raw_cand in \\
       ;;
   esac
 done
+
+if [ -z "$matched_dev" ] && [ -n "{board_platform}" ]; then
+  soc_plat=$(getprop ro.board.platform 2>/dev/null | tr '[:upper:]' '[:lower:]' | tr -d '\\r\\n ')
+  mfg=$(getprop ro.product.odm.manufacturer 2>/dev/null)
+  [ -n "$mfg" ] || mfg=$(getprop ro.product.vendor.manufacturer 2>/dev/null)
+  [ -n "$mfg" ] || mfg=$(getprop ro.product.manufacturer 2>/dev/null)
+  mfg=$(echo "$mfg" | tr '[:upper:]' '[:lower:]' | tr -d '\\r\\n ')
+  if [ "$soc_plat" = "{board_platform}" ] && [ "$mfg" = "xiaomi" ]; then
+    matched_dev="${{detected_raw:-{board_platform}}}"
+  fi
+fi
 
 if [ -z "$matched_dev" ]; then
   abort "  ! Unsupported device (${{detected_raw:-unknown}}); expected: {dev_csv}. Aborting."

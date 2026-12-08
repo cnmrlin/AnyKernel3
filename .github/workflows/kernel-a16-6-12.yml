@@ -1,4 +1,4 @@
-name: 内核构建 - SM8850 (popsicle/pandora/pudding/myron)
+name: 内核构建 - SM8850 (popsicle/pandora/pudding/nezha/myron)
 
 permissions:
   contents: write
