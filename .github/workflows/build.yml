@@ -85,6 +85,14 @@ on:
         required: false
         type: boolean
         default: true
+      device_group:
+        required: false
+        type: string
+        default: ""
+      package_tag:
+        required: false
+        type: string
+        default: ""
       use_rekernel:
         required: false
         type: boolean
@@ -713,12 +721,16 @@ jobs:
               esac
             fi
           fi
+          PKG_PREFIX=""
+          if [ -n "${{ inputs.package_tag }}" ]; then
+            PKG_PREFIX="${{ inputs.package_tag }}-"
+          fi
           if [ "${{ inputs.ksu_mode }}" = "禁用KSU" ]; then
-            AK3_NAME="KSU-free-${CONFIG}"
+            AK3_NAME="KSU-free-${PKG_PREFIX}${CONFIG}"
           elif [ -n "$KSU_VERSION" ]; then
-            AK3_NAME="${{ inputs.ksu_variant }}-${KSU_VERSION}-${CONFIG}"
+            AK3_NAME="${{ inputs.ksu_variant }}-${KSU_VERSION}-${PKG_PREFIX}${CONFIG}"
           else
-            AK3_NAME="${{ inputs.ksu_variant }}_kernel-${CONFIG}"
+            AK3_NAME="${{ inputs.ksu_variant }}_kernel-${PKG_PREFIX}${CONFIG}"
           fi
           echo "AK3_NAME=$AK3_NAME" >> $GITHUB_ENV
           echo "AnyKernel3 命名: $AK3_NAME"
@@ -1951,7 +1963,8 @@ jobs:
             --sub-level "${ACTUAL_SUBLEVEL}" \
             --ksu-variant "${{ inputs.ksu_variant }}" \
             --ksu-mode "${{ inputs.ksu_mode }}" \
-            --device-check "${{ inputs.device_check }}"
+            --device-check "${{ inputs.device_check }}" \
+            --device-group "${{ inputs.device_group }}"
 
       - name: 准备 Boot 镜像
         run: |
@@ -2033,7 +2046,7 @@ jobs:
           gzip -n -k -f -9 ./Image > ./Image.gz
 
           CMDLINE_ARGS=()
-          if [ "${{ inputs.android_version }}-${{ inputs.kernel_version }}" = "android15-6.6" ]; then
+          if [ "${{ inputs.android_version }}-${{ inputs.kernel_version }}" = "android15-6.6" ] && [ "${{ inputs.device_group }}" != "sm4450" ]; then
             CMDLINE_ARGS=(--cmdline "arm64.nomte")
           fi
           PART_SIZE=$((96 * 1024 * 1024))

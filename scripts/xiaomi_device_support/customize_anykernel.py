@@ -12,6 +12,15 @@ import argparse
 from pathlib import Path
 
 NAMED_GROUPS = {
+    "sm4450": {
+        "platform": "SM4450 (PixelOS / HyperOS)",
+        "devices": ["flame", "blaze", "breeze"],
+        "models": "Redmi 14R 5G / 14C 5G / POCO M7 5G / Note 13R / Redmi 13 5G / POCO M6 Plus 5G",
+        "board_platform": "parrot",
+        "nomte": False,
+        "kmi_tag": "android15-8",
+        "expected_release": "",
+    },
     "sm8450": {
         "platform": "SM8450 (PixelOS)",
         "devices": ["zeus", "diting", "mondrian"],
@@ -154,6 +163,9 @@ normalize_codename() {{
     fuxiin) echo "fuxi" ;;
     nuwain) echo "nuwa" ;;
     vermeerin) echo "vermeer" ;;
+    flame_*|flamein) echo "flame" ;;
+    blaze_*|blazein) echo "blaze" ;;
+    breeze_*|breezein) echo "breeze" ;;
     *) echo "$1" ;;
   esac
 }}
@@ -185,7 +197,7 @@ for raw_cand in \\
   "$(getprop ro.build.product 2>/dev/null)"; do
   cand=$(echo "$raw_cand" | tr '[:upper:]' '[:lower:]' | tr -d '\\r\\n ')
   case "$cand" in
-    ""|missi|mivendor|qssi|qssi_64|mainline|generic*|pineapple|sun|canoe|kalama|taro)
+    ""|missi|mivendor|qssi|qssi_64|mainline|generic*|pineapple|sun|canoe|kalama|taro|parrot|ravelin)
       continue
       ;;
   esac
@@ -313,6 +325,43 @@ fi"""
 esac{kmi_check}
 """
 
+    boot_ramdisk_lkm_block = """if [ -f "$SPLITIMG/ramdisk.cpio" ]; then
+  unpack_ramdisk
+  write_boot
+else
+  flash_boot
+fi"""
+    if args.ksu_mode != "禁用KSU":
+        boot_ramdisk_lkm_block = """if [ -f "$SPLITIMG/ramdisk.cpio" ]; then
+  unpack_ramdisk
+  if [ -f "$RAMDISK/kernelsu.ko" ]; then
+    if [ -f "$RAMDISK/init.real" ]; then
+      ui_print "  ! Legacy LKM kernelsu.ko found in boot$SLOT ramdisk; restoring init.real..."
+      mv -f "$RAMDISK/init.real" "$RAMDISK/init"
+      chmod 0755 "$RAMDISK/init" 2>/dev/null || true
+      rm -f "$RAMDISK/kernelsu.ko" "$RAMDISK/kernelsu_boot.sha1" "$RAMDISK/ksu_block_modules"
+      ui_print "  + Cleaned legacy LKM kernelsu.ko from boot$SLOT ramdisk."
+      write_boot
+    else
+      ui_print "  ! Synthetic LKM ramdisk found in boot$SLOT; cleaning..."
+      rm -f "$RAMDISK/init" "$RAMDISK/kernelsu.ko" "$RAMDISK/kernelsu_boot.sha1" "$RAMDISK/ksu_block_modules"
+      rmdir "$RAMDISK/overlay.d/sbin" "$RAMDISK/overlay.d" 2>/dev/null || true
+      if [ -z "$(find "$RAMDISK" -mindepth 1 2>/dev/null)" ]; then
+        cd "$AKHOME"
+        rm -rf "$RAMDISK" "$SPLITIMG"/ramdisk.cpio* "$AKHOME"/ramdisk-new.cpio*
+        ui_print "  + Cleaned synthetic LKM ramdisk from boot$SLOT (restored ramdisk_size=0)."
+        flash_boot
+      else
+        write_boot
+      fi
+    fi
+  else
+    write_boot
+  fi
+else
+  flash_boot
+fi"""
+
     nomte_block = ""
     if nomte:
         # Must run after split_boot so $SPLITIMG/header exists.
@@ -370,12 +419,7 @@ fi
 boot_kver=$(echo "$boot_release" | cut -d- -f1)
 ui_print "  Current Boot    : $boot_release"
 
-{version_guard}{nomte_block}if [ -f "$SPLITIMG/ramdisk.cpio" ]; then
-  unpack_ramdisk
-  write_boot
-else
-  flash_boot
-fi
+{version_guard}{nomte_block}{boot_ramdisk_lkm_block}
 
 ui_print " "
 ui_print "  Done! Flashed {args.ksu_variant} {full_kver} to boot$SLOT."
