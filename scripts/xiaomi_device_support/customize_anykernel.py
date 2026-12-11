@@ -250,6 +250,7 @@ if [ -n "$init_boot_blk" ] && grep -aq "kernelsu.ko" "$init_boot_blk" 2>/dev/nul
     (
       cd "$ib_tmp" || exit 1
       magiskboot cpio ramdisk.cpio "mv init.real init" "rm kernelsu.ko" >/dev/null 2>&1 || exit 1
+      magiskboot cpio ramdisk.cpio "rm ksu_config" >/dev/null 2>&1 || true
       magiskboot cpio ramdisk.cpio "rm ksu_block_modules" >/dev/null 2>&1 || true
       magiskboot repack init_boot.img init_boot-new.img >/dev/null 2>&1 || exit 1
     )
@@ -325,42 +326,39 @@ fi"""
 esac{kmi_check}
 """
 
+    # Modify $SPLITIMG/ramdisk.cpio in-place via `magiskboot cpio` and use `flash_boot`
+    # instead of `unpack_ramdisk` + `write_boot`: upstream SukiSU-Nova (5.15+) ships
+    # `magiskboot` misnamed as `assets/5_15+-mkbootfs` -> `$BIN/mkbootfs`, causing
+    # `repack_ramdisk()` (`mkbootfs $RAMDISK`) to fail with exit 1 ("Repacking ramdisk
+    # failed. Aborting..."), and `/data` (`nodev`) cannot extract char nodes (`dev/console`).
     boot_ramdisk_lkm_block = """if [ -f "$SPLITIMG/ramdisk.cpio" ]; then
-  unpack_ramdisk
-  write_boot
-else
-  flash_boot
-fi"""
+  mv -f "$SPLITIMG/ramdisk.cpio" "$AKHOME/ramdisk-new.cpio"
+fi
+flash_boot"""
     if args.ksu_mode != "禁用KSU":
         boot_ramdisk_lkm_block = """if [ -f "$SPLITIMG/ramdisk.cpio" ]; then
-  unpack_ramdisk
-  if [ -f "$RAMDISK/kernelsu.ko" ]; then
-    if [ -f "$RAMDISK/init.real" ]; then
+  if (cd "$SPLITIMG" && magiskboot cpio ramdisk.cpio "exists kernelsu.ko" >/dev/null 2>&1); then
+    if (cd "$SPLITIMG" && magiskboot cpio ramdisk.cpio "exists init.real" >/dev/null 2>&1); then
       ui_print "  ! Legacy LKM kernelsu.ko found in boot$SLOT ramdisk; restoring init.real..."
-      mv -f "$RAMDISK/init.real" "$RAMDISK/init"
-      chmod 0755 "$RAMDISK/init" 2>/dev/null || true
-      rm -f "$RAMDISK/kernelsu.ko" "$RAMDISK/kernelsu_boot.sha1" "$RAMDISK/ksu_block_modules"
+      (
+        cd "$SPLITIMG" || exit 1
+        magiskboot cpio ramdisk.cpio "mv init.real init" "rm kernelsu.ko" >/dev/null 2>&1 || exit 1
+        magiskboot cpio ramdisk.cpio "rm ksu_config" >/dev/null 2>&1 || true
+        magiskboot cpio ramdisk.cpio "rm kernelsu_boot.sha1" >/dev/null 2>&1 || true
+        magiskboot cpio ramdisk.cpio "rm ksu_block_modules" >/dev/null 2>&1 || true
+      ) || abort "  ! Failed to clean LKM from boot$SLOT ramdisk. Aborting."
       ui_print "  + Cleaned legacy LKM kernelsu.ko from boot$SLOT ramdisk."
-      write_boot
-    else
-      ui_print "  ! Synthetic LKM ramdisk found in boot$SLOT; cleaning..."
-      rm -f "$RAMDISK/init" "$RAMDISK/kernelsu.ko" "$RAMDISK/kernelsu_boot.sha1" "$RAMDISK/ksu_block_modules"
-      rmdir "$RAMDISK/overlay.d/sbin" "$RAMDISK/overlay.d" 2>/dev/null || true
-      if [ -z "$(find "$RAMDISK" -mindepth 1 2>/dev/null)" ]; then
-        cd "$AKHOME"
-        rm -rf "$RAMDISK" "$SPLITIMG"/ramdisk.cpio* "$AKHOME"/ramdisk-new.cpio*
-        ui_print "  + Cleaned synthetic LKM ramdisk from boot$SLOT (restored ramdisk_size=0)."
-        flash_boot
-      else
-        write_boot
-      fi
+    elif ! (cd "$SPLITIMG" && magiskboot cpio ramdisk.cpio "exists first_stage_ramdisk" >/dev/null 2>&1) \\
+      && ! (cd "$SPLITIMG" && magiskboot cpio ramdisk.cpio "exists system" >/dev/null 2>&1); then
+      rm -f "$SPLITIMG"/ramdisk.cpio* "$AKHOME"/ramdisk-new.cpio*
+      ui_print "  + Cleaned synthetic LKM ramdisk from boot$SLOT (restored ramdisk_size=0)."
     fi
-  else
-    write_boot
   fi
-else
-  flash_boot
-fi"""
+  if [ -f "$SPLITIMG/ramdisk.cpio" ]; then
+    mv -f "$SPLITIMG/ramdisk.cpio" "$AKHOME/ramdisk-new.cpio"
+  fi
+fi
+flash_boot"""
 
     nomte_block = ""
     if nomte:
